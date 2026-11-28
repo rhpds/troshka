@@ -14,6 +14,22 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
+- BMC recovery clears interrupted registry releases only for fully completed
+  command records, including during cancellation and with new commands disabled.
+  Retained media follows the exact VM UID across Redfish discovery alias changes;
+  replacement VMs and unresolved writes remain blocked.
+  Collectors receive read-only access to retained BMC authority records; explicit
+  provisioning validates the pinned authority namespace before granting access.
+
+- Release tooling pins the operator's generated BMC and helper image references
+  to the selected release tag, preserving BMC mode and retained authority pins.
+
+- VM creation retries retain the created VM identity before BMC setup and resume
+  an exact UID-and-owner match, avoiding unnecessary recreation when BMC bootstrap
+  is delayed.
+  Cleanup's early mount verification also checks completed BMC media authority
+  before accepting its exact VM attachment, matching the later storage verifier.
+
 - Native storage checkpoints: a separate `nativeCollection.runtimeEnabled`
   setting supplies protected verification files to application processes while
   scheduled collection remains disabled, preventing VM changes from waiting
@@ -22,8 +38,45 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   retry schedule while preserving exact ownership, storage, and outcome checks.
   Retired-map receipts validate their own cleanup scope without recursively
   resolving unrelated active projects through enrollment validation.
+  Finalized cleanup roots without independent storage retirement remain on the
+  cleanup collection queue, even when routine collection is disabled. Redeploy
+  waits for that proof instead of reusing a namespace before its previous
+  enrolled identity has retired.
+  Empty-image retirement skips an invalid empty backend query while retaining
+  namespace, PV, snapshot-content and backend-identity verification.
   Legacy BMC cleanup recognizes the exact VM-name system IDs created before
   domain UUID discovery, retaining strict VM, IP, and workload shape checks.
+  New BMC virtual-media imports record the exact VM owner UID and attach only
+  while that VM's UID and resource version still match. This identity protection
+  does not clear legacy media or replace producer fencing during cleanup.
+  Opt-in BMC command execution retains outcomes outside project namespaces,
+  preserves namespace identity during uncertain writes, and keeps signed storage
+  checks on media removal. Cleanup checks reject unresolved command debt;
+  Immutable requests bind the exact project, VM, namespace, and emulator pod;
+  command-mode emulators receive request creation and read permissions instead of
+  direct VM and disk writes. Restart recovery adds root-scoped media Services and
+  retained encryption-key identities, with encrypted source requests recoverable
+  by replacement BMC pods; this path remains under dev validation.
+  Cleanup custody recognizes these media support objects and immutable requests
+  only with matching sealed identities and exact key, routing, and VM scope;
+  storage and unresolved-command checks remain required.
+  Media removal shares a read-only creation-evidence check that rejects replaced
+  identities and completed records containing unresolved writes; this evidence
+  alone does not qualify attached media for storage cleanup.
+  Attached-media custody additionally checks completed imports, exact claim/PV
+  relationships, retained insert requests and sources, and VM-owned mounts.
+  Direct PVC mounts enforce the same owner checks. Backend evidence readers use
+  explicit cluster and authority-namespace pins from protected configuration;
+  this cleanup-only path does not authorize VM resume.
+  Verified conditional VMI-delete conflicts are retained as rejected operations
+  rather than unknown writes, allowing the command lock to release without
+  retrying a mutation. Power operations tolerate an exact VMI already being
+  deleted by KubeVirt; shutdown completion still requires its disappearance.
+  Failed commands return Redfish errors, and uncertain
+  media requests retain their download sources. Request discovery uses bounded,
+  server-filtered project-local polling. Namespace finalizer updates preserve
+  cancellation markers and other namespace metadata. Existing deployments retain their
+  transport until an explicit permission cutover; activation is not deployed yet.
   Legacy installer cleanup also recognizes topology-bound recert credential
   files left after installer pod removal, retaining exact Secret identity checks.
   VM drain, CR drain, final namespace deletion, and project release use separate bounded
@@ -40,6 +93,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   Cleanup retries use one bounded execution lease per request, preventing
   overlapping retention attempts. Fenced VM create/update retry counters and
   schedules no longer invalidate otherwise unchanged storage observations.
+  Initial cleanup inventory checks retain newly observed storage and interrupted
+  producer debts even when earlier custody is complete. Recovered custody waits
+  for acknowledgement of its updated authority before deletion. Unfinished
+  legacy cleanups retain their allocation generation even after measured usage
+  reaches zero, until verified settlement releases it.
   An explicit map-retirement recovery can independently verify already released
   projects, preserve shared images, and retain absence receipts without inventing
   collector settlement reports or deleting provider resources.

@@ -158,6 +158,29 @@ def test_valid_ack_uses_exact_uid_and_resource_version(signed_case):
     assert checkpoint.remove("PersistentVolumeClaim", "ns", "disk", "delete-PersistentVolumeClaim")
 
 
+def test_removal_authorization_does_not_itself_dispatch_delete(signed_case):
+    from helpers import native_origin_checkpoint as checkpoint
+
+    api, root, _ = signed_case
+    target = api.get("PersistentVolumeClaim", "ns", "disk")
+    authorized = checkpoint.authorize_remove(api, root, "ns", target, "delete-PersistentVolumeClaim")
+    assert authorized["metadata"]["uid"] == "disk-uid"
+    assert ("PersistentVolumeClaim", "disk") in api.values
+    assert not api.calls
+
+
+def test_removal_authorization_holds_without_valid_signature(signed_case):
+    from helpers import native_origin_checkpoint as checkpoint
+
+    api, root, _ = signed_case
+    api.values["TroshkaProject", "project"]["metadata"]["annotations"].pop(checkpoint.ACK)
+    target = api.get("PersistentVolumeClaim", "ns", "disk")
+    with pytest.raises(checkpoint.CheckpointHold, match="pending"):
+        checkpoint.authorize_remove(api, root, "ns", target, "delete-PersistentVolumeClaim")
+    assert ("PersistentVolumeClaim", "disk") in api.values
+    assert all(c[0] == "PATCH" for c in api.calls)
+
+
 @pytest.mark.parametrize("field,value", [("uid", "replacement"), ("resourceVersion", "2")])
 def test_same_name_replacement_or_binding_race_holds(signed_case, field, value):
     from helpers import native_origin_checkpoint as checkpoint

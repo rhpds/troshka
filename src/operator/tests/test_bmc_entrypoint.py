@@ -45,6 +45,49 @@ def _make_handler(method, path, body=None, auth=True):
 # ── _check_auth tests ──
 
 
+def test_eject_failure_is_not_reported_as_success():
+    path = "/redfish/v1/Systems/vm1/VirtualMedia/Cd/Actions/VirtualMedia.EjectMedia"
+    handler = _make_handler("POST", path)
+    isolated_driver = MagicMock()
+    isolated_driver.eject_image.side_effect = RuntimeError("unknown")
+    with patch.object(entrypoint, "driver", isolated_driver):
+        assert entrypoint._post_vmedia_action(handler, path)
+    assert handler.send_response.call_args.args[0] >= 400
+
+
+def test_reset_failure_returns_error_response():
+    handler = _make_handler("POST", "/redfish/v1/Systems/vm1/Actions/ComputerSystem.Reset")
+    isolated_driver = MagicMock()
+    isolated_driver.set_power_state.side_effect = RuntimeError("unknown")
+    with patch.object(entrypoint, "driver", isolated_driver):
+        entrypoint._post_system_reset(handler, handler.path)
+    assert handler.send_response.call_args.args[0] >= 400
+    isolated_driver.revert_boot_once.assert_not_called()
+
+
+def test_boot_failure_returns_error_response():
+    handler = _make_handler("PATCH", "/redfish/v1/Systems/vm1", {"Boot": {"BootSourceOverrideTarget": "Pxe"}})
+    isolated_driver = MagicMock()
+    isolated_driver.set_boot_device.side_effect = RuntimeError("unknown")
+    with patch.object(entrypoint, "driver", isolated_driver):
+        entrypoint.RedfishHandler.do_PATCH(handler)
+    assert handler.send_response.call_args.args[0] >= 400
+
+
+def test_durable_source_read_failure_returns_sanitized_retryable_response():
+    for method in ("GET", "HEAD"):
+        handler = _make_handler(method, "/vmedia/download/" + "a" * 32)
+        isolated_driver = MagicMock()
+        isolated_driver.get_vmedia_state.side_effect = RuntimeError("private-source-credential")
+        with patch.object(entrypoint, "driver", isolated_driver):
+            if method == "GET":
+                entrypoint._get_vmedia_download(handler, handler.path)
+            else:
+                entrypoint._head_vmedia_download(handler, "a" * 32)
+        assert handler.send_response.call_args.args[0] == 502
+        assert "private-source-credential" not in str(handler.wfile.write.call_args_list)
+
+
 class TestCheckAuth:
     def test_valid_credentials(self):
         handler = _make_handler("GET", "/", auth=True)

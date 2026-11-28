@@ -1702,7 +1702,16 @@ def test_cancelled_missing_custody_recovers_atomically_and_reacks(
             .one()
         )
         assert original.payload["authority"]["domain_id"] is None
-        assert transition.payload["previous"] == old.model_dump(mode="json")
+        previous = transition.payload["previous"]
+        assert {
+            key: value
+            for key, value in previous.items()
+            if key not in {"liabilities", "liability_digest"}
+        } == old.model_dump(mode="json", exclude={"liabilities", "liability_digest"})
+        assert previous["liability_digest"] == digest(previous["liabilities"])
+        assert set(previous["liabilities"]["unresolved"]) >= set(
+            old.liabilities.unresolved
+        )
     renewed = q.advance()
     assert renewed.marker != old.marker and not q.calls
     assert q.advance().phase == "namespace_delete_requested"
@@ -1982,6 +1991,7 @@ def test_failed_retention_preserves_cancelled_request_and_resources(
 
     q = origin_namespace_case
     old = legacy_missing_custody(q, monkeypatch)
+    original_resources = deepcopy(q.values)
     if failure == "verify":
         monkeypatch.setattr(
             custody,
@@ -2001,8 +2011,18 @@ def test_failed_retention_preserves_cancelled_request_and_resources(
         q.advance()
     assert not q.calls
     with q.sessions() as db:
-        assert cleanup.states(db, q.project_id)[0] == old
+        current = cleanup.states(db, q.project_id)[0]
+        assert current.model_dump(
+            exclude={"liabilities", "liability_digest"}
+        ) == old.model_dump(exclude={"liabilities", "liability_digest"})
+        # The first live inventory is deliberately durable even if subsequent
+        # verification/adoption fails. It may add debt, never discard it.
+        assert current.liabilities.model_dump(
+            exclude={"unresolved"}
+        ) == old.liabilities.model_dump(exclude={"unresolved"})
+        assert set(current.liabilities.unresolved) >= set(old.liabilities.unresolved)
         assert db.query(NativeOriginCustodyReceipt).count() == 0
+    assert q.values == original_resources
 
 
 @pytest.mark.parametrize(
@@ -2330,6 +2350,11 @@ def test_postgres_concurrent_retention_adopts_once(origin_namespace_case, monkey
     if q.sessions.kw["bind"].dialect.name != "postgresql":
         pytest.skip("PostgreSQL row locking required")
     legacy_missing_custody(q, monkeypatch)
+    # Isolate concurrent custody adoption from the earlier inventory CAS. A
+    # stale inventory contender correctly exits before the verification barrier.
+    with q.sessions() as db:
+        _, work = cleanup._locked(db, q.cleanup_id)
+        cleanup._retain_inventory(db, q.api, work)
     verify = custody.verify_configured
     barrier = Barrier(2)
 

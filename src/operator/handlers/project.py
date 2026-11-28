@@ -3731,26 +3731,34 @@ def _enrich_bmc_ips(bmc_vms, custom_api, namespace):
             v["bmcIp"] = topo_ips[v["vmId"]]
 
 
-def _build_bmc_deployment_body(bmc_vms, namespace):
+def _build_bmc_deployment_body(bmc_vms, namespace, *, commands=False):
     """Assemble the sushy Deployment body for the full BMC-enabled VM set.
 
     Enriches missing BMC IPs from the topology and ensures SA/RBAC first.
     Returns ``None`` when the BMC NAD is not yet present (prerequisite missing).
     """
     from handlers.vm import _ensure_bmc_sa_and_rbac, _find_bmc_nad
+    from helpers.bmc import command_identity
 
     custom_api = guard_client(client.CustomObjectsApi())
     core_api = guard_client(client.CoreV1Api())
     project_label = namespace.replace("troshka-", "")
 
     _enrich_bmc_ips(bmc_vms, custom_api, namespace)
-    _ensure_bmc_sa_and_rbac(namespace, core_api, custom_api)
+    identity = command_identity(namespace) if commands else None
+    if commands:
+        _ensure_bmc_sa_and_rbac(namespace, core_api, custom_api, commands=True)
+    else:
+        _ensure_bmc_sa_and_rbac(namespace, core_api, custom_api)
 
     bmc_nad = _find_bmc_nad(namespace, custom_api)
     if not bmc_nad:
         return None
 
     credentials = _get_bmc_credentials(custom_api, namespace)
+    if commands:
+        return build_bmc_deployment(project_label, namespace, bmc_vms, bmc_nad, credentials,
+                                    command_identity=identity)
     return build_bmc_deployment(project_label, namespace, bmc_vms, bmc_nad, credentials)
 
 
@@ -3788,7 +3796,12 @@ def _ensure_bmc_deployment(vm_items, namespace):
         if annotations.get(BMC_SIGNATURE_ANNOTATION) == bmc_signature(bmc_vms):
             return  # running emulator already serves the full node set
 
-    body = _build_bmc_deployment_body(bmc_vms, namespace)
+    from helpers.bmc import command_mode
+
+    if command_mode(existing):
+        body = _build_bmc_deployment_body(bmc_vms, namespace, commands=True)
+    else:
+        body = _build_bmc_deployment_body(bmc_vms, namespace)
     if body is None:
         return
 

@@ -59,10 +59,14 @@ def released_case(namespace_case, request):
     return q
 
 
+@pytest.mark.parametrize("phase", ["orphan_reclaim", "finalized"])
 def test_reclaim_records_independent_proof_without_name_based_deletion(
-    released_case, monkeypatch
+    released_case, monkeypatch, phase
 ):
     q = released_case
+    with q.sessions() as db:
+        q.work = cleanup._save(db, q.work, phase=phase)
+        db.commit()
 
     def configured(cleanup_id, *, administrator, reason, apply):
         assert apply
@@ -88,6 +92,62 @@ def test_reclaim_records_independent_proof_without_name_based_deletion(
         work = cleanup.states(db, q.project_id)[0]
         assert work.phase == "finalized"
         assert root_key(q.root) in retirement.settled_keys(db)
+    assert (
+        _retire_released_project(str(q.work.authority.domain_id), q.project_id) is None
+    )
+
+
+def test_finalized_undeploy_blocks_redeploy_until_independent_retirement(
+    released_case, monkeypatch
+):
+    from fastapi import HTTPException
+
+    from app.services import quota_operations
+    from app.services.quota_cleanup import guard_pending
+
+    q = released_case
+    if q.work.mode != "undeploy":
+        pytest.skip("Redeploy applies to retained undeploy projects")
+    monkeypatch.setattr(quota_operations.accounting, "quotas_enabled", lambda: False)
+    with q.sessions() as db:
+        q.work = cleanup._save(db, q.work, phase="finalized")
+        db.commit()
+        project = db.get(Project, q.project_id)
+        with pytest.raises(HTTPException, match="retirement") as blocked:
+            quota_operations.prepare(db, project, "deploy")
+        assert blocked.value.status_code == 409
+        retirement.record(
+            db,
+            q.work,
+            q.inventory,
+            q.images,
+            administrator="test",
+            reason="independent absence proof",
+        )
+        db.commit()
+        guard_pending(db, project)
+        assert quota_operations.prepare(db, project, "deploy") is None
+
+
+def test_finalized_unverified_root_keeps_cleanup_priority(released_case, monkeypatch):
+    from app.services import native_collection_jobs as jobs
+
+    q = released_case
+    with q.sessions() as db:
+        q.work = cleanup._save(db, q.work, phase="finalized")
+        db.commit()
+    monkeypatch.setattr(
+        jobs,
+        "settings",
+        lambda: {
+            "enabled": False,
+            "profiles": [{"domain_id": str(q.work.authority.domain_id)}],
+        },
+    )
+    with q.sessions() as db:
+        expected = (str(q.work.authority.domain_id), q.project_id, True)
+        assert expected in list(jobs.dispatch_candidates(db))
+    assert jobs._cleanup_due(q.project_id)
 
 
 def test_reclaim_dispatches_to_collector_without_provider_deletion(

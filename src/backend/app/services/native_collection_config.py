@@ -64,18 +64,38 @@ def read_operator_file(path, limit=64 * 1024 * 1024):
     return json.loads(raw)
 
 
+class BmcAuthorityProfile(Evidence):
+    cluster_key: str = Field(min_length=1, max_length=256)
+    namespace: str = Field(
+        min_length=1, max_length=63, pattern=r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$"
+    )
+    namespace_uid: str = Field(min_length=1, max_length=256)
+
+
 class BackendConfig(Evidence):
     ceph_fsid: UUID
     pools: list[PoolConfig] = Field(min_length=1, max_length=100)
     snapshot_profiles: list[SnapshotJournalProfile] = Field(
         default_factory=list, max_length=100
     )
+    bmc_authorities: list[BmcAuthorityProfile] = Field(
+        default_factory=list, max_length=100
+    )
+
+    @model_validator(mode="after")
+    def unique_bmc_authorities(self):
+        keys = [profile.cluster_key for profile in self.bmc_authorities]
+        if len(keys) != len(set(keys)):
+            raise ValueError("BMC authority requires one profile per cluster")
+        return self
 
     @model_serializer(mode="wrap")
     def legacy(self, handler):
         value = handler(self)
         if not self.snapshot_profiles:
             value.pop("snapshot_profiles", None)
+        if not self.bmc_authorities:
+            value.pop("bmc_authorities", None)
         return value
 
 
@@ -194,6 +214,7 @@ def _backend_reader(config, limits, deadline, cleanup, kubeconfig_data):
         CapabilityProfile(command_version="enrollment-identity-only"),
     )
     reader.snapshot_profiles = config.snapshot_profiles
+    reader.bmc_authorities = config.bmc_authorities
     return reader
 
 

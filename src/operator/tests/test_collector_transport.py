@@ -348,6 +348,11 @@ def test_new_rbac_has_only_named_escalation_and_no_exec():
     reader = next(d for d in roles if d["metadata"]["name"] == "troshka-collector-transport-reader")
     assert reader["rules"] == [{"apiGroups": [""], "resources": ["secrets"],
                                 "resourceNames": [ct.OUTPUT], "verbs": ["get"]}]
+    authority = next(d for d in roles if d["metadata"]["name"] == "troshka-bmc-authority-reader")
+    assert authority["metadata"]["namespace"] == "troshka-operator"
+    assert authority["rules"] == [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get"]}]
+    binding = next(d for d in docs if d["kind"] == "RoleBinding" and d["metadata"]["name"] == "troshka-bmc-authority-reader")
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "troshka-storage-collector", "namespace": "troshka"}]
 
 
 def test_refresh_failure_status_has_heartbeat_without_credential_details(monkeypatch):

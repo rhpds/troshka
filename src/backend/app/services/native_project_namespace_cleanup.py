@@ -522,17 +522,12 @@ def _retain_inventory(db, api, work):
     # bindings) would re-add unresolved_pvc debts and block require_coverage.
     if _inventory_evidence(db, work):
         return work
-    from app.services.native_teardown_map import hard_debts, map_sealed
-
     rows = _required_inventory(api, work.authority.namespace)
     _, current = _locked(db, work.id, work)
     diagnostics = [_diagnostic(r) for r in rows]
     _evidence(db, current, "inventory:" + digest(diagnostics)[:32], diagnostics)
-    # Soft-sealed live maps already authorized teardown. Snapshot finalizers for
-    # orphan completion proof, but do not reintroduce PVC/snapshot hard debts.
-    if map_sealed(current) and not hard_debts(current.liabilities):
-        db.commit()
-        return current
+    # Retained custody is not a live inventory check. Even a complete retained
+    # map must account for newly observed claims and interrupted producers.
     liabilities = _support_liabilities(db, current)
     known_pvcs = {b.pvc_uid for b in liabilities.bindings}
     known_snapshots = {s.snapshot_uid for s in liabilities.snapshots}
@@ -911,6 +906,10 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
         )
         return work
     work = _ensure_teardown_coverage(db, api, work)
+    # Custody recovery changes the authority covered by the marker. Publish its
+    # successor and obtain a new ACK on later ticks before any destructive phase.
+    if _marker(work, pins, identity) != work.marker:
+        return work
     work, empty = _remove_vms(db, api, work)
     if not empty:
         return work

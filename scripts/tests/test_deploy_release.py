@@ -618,7 +618,9 @@ def test_full_deploy_pushes_main_and_release_then_checks_tagged_build(shell_comm
     promote = next(i for i, c in enumerate(calls) if c[0] == "python3" and "promote" in c)
     dev_image = next(i for i, c in enumerate(calls) if "application" in c and "troshka-dev" in c)
     assert dev_image < promote
-    hosts = [i for i, c in enumerate(calls) if "cluster" in c and "--image-tag" in c and "vtest" in c]
+    cluster_calls = [c for c in calls if c[0] == "python3" and "cluster" in c]
+    assert all(c[c.index("--image-tag") + 1] == "vtest" for c in cluster_calls)
+    hosts = [i for i, c in enumerate(calls) if "cluster" in c and "--skip-project-pods" in c]
     assert len(hosts) == 7
     assert dev_image < min(hosts) <= max(hosts) < promote
     assert not any("scripts/collector_release_check.py" in c for c in calls)
@@ -780,6 +782,35 @@ def test_operator_upgrade_uses_release_tag_before_promotion(release, monkeypatch
     release.update_deployment("config", dep, {"operator": "digest"}, "vtest")
     change = next(c for c in calls if "set" in c)
     assert change[-1] == "operator=" + release.REGISTRY + "operator:vtest"
+    contract = json.loads(next(c for c in calls if c[1] == "patch")[-1])
+    env = contract["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert next(e for e in env if e["name"] == "IMAGE_TAG") == {
+        "name": "IMAGE_TAG", "value": "vtest", "valueFrom": None}
+
+
+@pytest.mark.parametrize("configured", [None, {"value": "production"},
+    {"valueFrom": {"configMapKeyRef": {"name": "mutable", "key": "tag"}}}])
+def test_operator_child_image_tag_is_pinned_without_changing_bmc_authority(release, monkeypatch, configured):
+    dep = deployment()
+    dep["spec"].update(replicas=1, strategy={"type": "Recreate"})
+    container = dep["spec"]["template"]["spec"]["containers"][0]
+    container["image"] = release.REGISTRY + "operator:vtest"
+    container["env"] = [{"name": "BMC_COMMANDS_ENABLED", "value": "false"},
+                        {"name": "BMC_COMMAND_AUTHORITY_NAMESPACE_UID", "value": "retained-uid"}]
+    if configured:
+        container["env"].append({"name": "IMAGE_TAG", **configured})
+    calls = []
+    monkeypatch.setattr(release, "oc", lambda *args: calls.append(args))
+    assert release.sync_operator_identity("kc", dep, image_tag="vtest")
+    entries = json.loads(calls[-1][-1])["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert next(e for e in entries if e["name"] == "IMAGE_TAG") == {
+        "name": "IMAGE_TAG", "value": "vtest", "valueFrom": None}
+    assert not any(e["name"].startswith("BMC_") for e in entries)
+    container["env"] = [e for e in container["env"] if e["name"] != "IMAGE_TAG"] + [
+        {k: v for k, v in entry.items() if v is not None} for entry in entries]
+    calls.clear()
+    assert not release.sync_operator_identity("kc", dep, image_tag="vtest")
+    assert not calls
 
 
 def test_operator_identity_sync_preserves_unrelated_configuration(release, monkeypatch):
@@ -808,6 +839,17 @@ def test_operator_identity_sync_preserves_unrelated_configuration(release, monke
     assert not calls
 
 
+@pytest.mark.parametrize("role", ["tools", "bmc", "dnsmasq", "gateway", "vnc-proxy"])
+def test_child_only_release_reconciles_operator_image_tag(release, monkeypatch, role):
+    monkeypatch.setattr(release, "previous_release_tag", lambda *args: "vprevious")
+    monkeypatch.setattr(release, "roles_changed_since", lambda *args: ({}, [role]))
+    monkeypatch.setattr(release, "git_paths_changed", lambda *args: False)
+    plan = release.release_plan("vtest")
+    assert plan["changed_roles"] == [role]
+    assert "operator" in plan["cluster_roles_changed"]
+    assert plan["apply_crds_rbac"] is False
+
+
 def test_api_defaulted_identity_does_not_restart_current_operator(release, monkeypatch):
     dep = deployment()
     dep["spec"].update(replicas=1, strategy={"type": "Recreate"})
@@ -816,6 +858,7 @@ def test_api_defaulted_identity_does_not_restart_current_operator(release, monke
     container["env"] = [{"name": key, "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": path}}}
                         for key, path in (("POD_NAME", "metadata.name"), ("POD_NAMESPACE", "metadata.namespace"),
                                           ("POD_UID", "metadata.uid"))]
+    container["env"].append({"name": "IMAGE_TAG", "value": "production"})
     monkeypatch.setattr(release, "read_deployment", lambda *args: dep)
     monkeypatch.setattr(release, "preflight_networks", lambda *args: None)
     monkeypatch.setattr(release, "verify_live", lambda *args: None)
@@ -835,6 +878,7 @@ def test_operator_rollout_contract_is_repaired_even_when_identity_and_image_are_
     container["env"] = [{"name": key, "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": path}}}
                         for key, path in (("POD_NAME", "metadata.name"), ("POD_NAMESPACE", "metadata.namespace"),
                                           ("POD_UID", "metadata.uid"))]
+    container["env"].append({"name": "IMAGE_TAG", "value": "production"})
     if change == "replicas":
         dep["spec"]["replicas"] = 2
     elif change == "strategy":

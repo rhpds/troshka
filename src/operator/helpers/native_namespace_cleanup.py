@@ -49,10 +49,19 @@ async def acknowledge(api, namespace):
         power.require(not any(not child.done() for child in _unfinished_children.get(key, [])),
                       "namespace_cleanup_local_child_still_running")
         power.require(namespace_cleanup(api, namespace) == marker, "namespace_cleanup_marker_changed")
+        from helpers.bmc_mutation_journal import assert_drained
+
+        assert_drained(api, namespace)
         identity = operator_identity(api)
         qualify(api, marker.get("qualification"), identity)
         power.require({k: v for k, v in identity.items() if k != "incarnation"} == marker.get("operator"),
                       "namespace_cleanup_operator_changed")
+        from helpers.bmc_command_authority import configured
+        from helpers.bmc_namespace_hold import release
+
+        authority = configured(api, namespace)
+        if authority is not None:
+            release(api, namespace, marker["namespaceUid"], authority)
         value = api.get("Namespace", None, namespace)
         annotations = dict(value["metadata"].get("annotations", {}))
         ack = dict(markerDigest=power.digest(marker), namespaceUid=marker["namespaceUid"], operator=identity)

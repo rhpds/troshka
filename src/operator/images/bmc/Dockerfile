@@ -5,7 +5,7 @@ WORKDIR /opt/sushy
 COPY requirements.txt requirements.lock ./
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.lock
 
-COPY kubevirt_driver.py entrypoint.py ./
+COPY kubevirt_driver.py entrypoint.py command_client.py ./
 
 EXPOSE 8000 8443
 

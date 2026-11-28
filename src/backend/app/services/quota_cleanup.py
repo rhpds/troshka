@@ -489,6 +489,7 @@ def _complete_unclaimed_native(db, project, mode):
 
 def guard_pending(db, project, *, lock=False):
     from app.models.native_origin_namespace import NativeOriginNamespaceCleanup
+    from app.services.native_map_retirement import pending_retirements
     from app.services.native_origin_namespace_cleanup import _load
     from app.services.native_project_namespace_cleanup import pending
 
@@ -516,6 +517,10 @@ def guard_pending(db, project, *, lock=False):
     ):
         operations.unavailable(
             "Original native cleanup is pending; resources and owner remain retained"
+        )
+    if pending_retirements(db, project.id):
+        operations.unavailable(
+            "Original native storage retirement is pending; redeploy remains blocked"
         )
 
 

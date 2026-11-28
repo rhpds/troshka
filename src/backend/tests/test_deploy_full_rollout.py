@@ -7,7 +7,16 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("scenario", ["current", "stale-worker", "missing-digest"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "current",
+        "stale-worker",
+        "stale-publisher",
+        "missing-publisher",
+        "missing-digest",
+    ],
+)
 def test_full_deploy_checks_worker_and_fails_closed(monkeypatch, scenario):
     root = Path(__file__).resolve().parents[3]
     spec = importlib.util.spec_from_file_location(
@@ -57,10 +66,17 @@ def test_full_deploy_checks_worker_and_fails_closed(monkeypatch, scenario):
                 "tunnel",
                 "collection-worker",
                 "readiness-worker",
+                "collector-maintenance",
             ):
+                if scenario == "missing-publisher" and name == "collector-maintenance":
+                    continue
                 digest = (
                     "old"
-                    if scenario == "stale-worker" and name == "worker"
+                    if (scenario == "stale-worker" and name == "worker")
+                    or (
+                        scenario == "stale-publisher"
+                        and name == "collector-maintenance"
+                    )
                     else "expected"
                 )
                 pods.append(
@@ -90,16 +106,27 @@ def test_full_deploy_checks_worker_and_fails_closed(monkeypatch, scenario):
             return "200"
         if "wait" in args or "rollout" in args:
             return ""
+        if (
+            "get" in args
+            and "--ignore-not-found" in args
+            and args[-2:] == ["-o", "name"]
+        ):
+            return ""
+        if "annotate" in args and "applications.argoproj.io/troshka" in args:
+            return ""
         raise AssertionError(f"Unexpected command: {args}")
 
     monkeypatch.setattr(release, "run", fake_run)
     if scenario == "missing-digest":
         with pytest.raises(RuntimeError, match="Missing digest"):
             release.release_digests("vtest")
-    elif scenario == "stale-worker":
-        with pytest.raises(
-            RuntimeError, match="troshka-worker-pod/app: release digest mismatch"
-        ):
+    elif scenario in {"stale-worker", "stale-publisher", "missing-publisher"}:
+        error = {
+            "stale-worker": "troshka-worker-pod/app: release digest mismatch",
+            "stale-publisher": "troshka-collector-maintenance-pod/app: release digest mismatch",
+            "missing-publisher": "troshka-collector-maintenance: expected 1 current replicas, found 0",
+        }[scenario]
+        with pytest.raises(RuntimeError, match=error):
             release.application(
                 "unused", {"backend": "sha256:expected", "frontend": "sha256:expected"}
             )
@@ -115,7 +142,11 @@ def test_full_deploy_checks_worker_and_fails_closed(monkeypatch, scenario):
             args[:4] == ["oc", "rollout", "status", "deployment/troshka-tunnel"]
             for args in calls
         )
-        for worker in ("collection-worker", "readiness-worker"):
+        for worker in (
+            "collection-worker",
+            "readiness-worker",
+            "collector-maintenance",
+        ):
             assert any(
                 args[:4] == ["oc", "rollout", "status", f"deployment/troshka-{worker}"]
                 for args in calls

@@ -180,6 +180,8 @@ def settled_keys(db):
 
 def _private_absence(backend, keys, version, limits):
     """Batch complete directory/trash reads instead of rescanning for each ID."""
+    if not keys:
+        return []
     result = backend.images_inventory(keys, max_objects=limits.max_objects)
     require(
         result.status == "complete"

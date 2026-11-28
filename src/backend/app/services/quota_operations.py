@@ -280,6 +280,10 @@ def current_generation(rows):
         _generation(row)
         for row in rows
         if row.state not in {"confirmed", "released"} or any(row.observed.values())
+        # Physical usage can reach zero before shutdown and final settlement.
+        # Keep every original worker fence while its cleanup is unfinished.
+        or (row.dispatch_metadata.get("native_cleanup") or {}).get("phase")
+        not in {None, "settled", "finalized"}
     }
     return [row for row in rows if _generation(row) in retained]
 
@@ -683,9 +687,11 @@ def recover(project_id):
         return enqueue_job(
             function,
             project_id,
-            job_timeout=DEPLOY_JOB_TIMEOUT
-            if row.dispatch_metadata["kind"] == "deploy"
-            else 7200,
+            job_timeout=(
+                DEPLOY_JOB_TIMEOUT
+                if row.dispatch_metadata["kind"] == "deploy"
+                else 7200
+            ),
             project_id=project_id,
             quota_operation_id=row.operation_id,
         )

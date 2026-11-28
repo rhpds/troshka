@@ -665,6 +665,40 @@ def test_current_generation_keeps_zero_delta_worker_fences():
 
 
 @pytest.mark.parametrize(
+    "phase", ["stopping", "off", "pending", "settled", "finalized"]
+)
+def test_zero_usage_cleanup_retains_generation_until_settlement(phase):
+    from types import SimpleNamespace
+
+    from app.services.quota_operations import current_generation
+
+    original = SimpleNamespace(
+        operation_id="deploy",
+        state="confirmed",
+        observed={},
+        dispatch_metadata={"native_cleanup": {"phase": phase}},
+    )
+    sibling = SimpleNamespace(
+        operation_id="start",
+        state="confirmed",
+        observed={},
+        dispatch_metadata={"generation_id": "deploy"},
+    )
+    successor = SimpleNamespace(
+        operation_id="next",
+        state="confirmed",
+        observed={"cpu": 1},
+        dispatch_metadata={},
+    )
+    expected = (
+        [successor]
+        if phase in {"settled", "finalized"}
+        else [original, sibling, successor]
+    )
+    assert current_generation([original, sibling, successor]) == expected
+
+
+@pytest.mark.parametrize(
     "module,function,args",
     [
         (

@@ -2,7 +2,10 @@
 
 import json
 import os
+import re
 import time
+from hashlib import sha256
+from threading import RLock
 
 from kubernetes import client, config
 
@@ -34,6 +37,12 @@ class KubeVirtDriver:
         self.system_ips = json.loads(os.environ.get("SUSHY_SYSTEM_IPS", "{}"))
         self.storage_class = os.environ.get("SUSHY_STORAGE_CLASS", "")
         self._vmedia_state = {}
+        self._command_media_lock = RLock()
+        self.commands = None
+        if os.environ.get("SUSHY_COMMANDS_ENABLED", "false").lower() == "true":
+            from command_client import CommandClient
+
+            self.commands = CommandClient.from_env(self.core_api)
 
     def _kv_name(self, identity):
         identity = identity.strip("/")
@@ -147,6 +156,9 @@ class KubeVirtDriver:
         )
 
     def set_power_state(self, identity, state):
+        if self.commands is not None:
+            self.commands.submit(identity, self._get_vm(identity), "power", {"state": state})
+            return
         if state == "ForceRestart":
             self._delete_vmi(identity)
             self._patch_vm_running(identity, True)
@@ -157,6 +169,10 @@ class KubeVirtDriver:
             self._delete_vmi(identity)
 
     def get_boot_device(self, identity):
+        if self.commands is not None:
+            override = self._command_boot_state(identity).get("device")
+            if override:
+                return override
         name = self._kv_name(identity)
         override = self._boot_device_override.get(name)
         if override:
@@ -227,6 +243,11 @@ class KubeVirtDriver:
     _DEVICE_MAP = {"Pxe": "interface", "Hdd": "disk", "Cd": "cdrom"}
 
     def set_boot_device(self, identity, device, boot_enabled=None):
+        if self.commands is not None:
+            self.commands.submit(identity, self._get_vm(identity), "boot", {
+                "device": device, "enabled": boot_enabled or "Continuous",
+            })
+            return
         name = self._kv_name(identity)
         devices = self._get_vm_devices(identity)
         disks = devices.get("disks", [])
@@ -260,6 +281,8 @@ class KubeVirtDriver:
             self._delete_vmi(identity)
 
     def get_boot_override_enabled(self, identity):
+        if self.commands is not None:
+            return self._command_boot_state(identity).get("enabled", "Continuous")
         name = self._kv_name(identity)
         return "Once" if name in self._boot_once_overrides else "Continuous"
 
@@ -275,6 +298,8 @@ class KubeVirtDriver:
                         item["bootOrder"] = order
 
     def revert_boot_once(self, identity):
+        if self.commands is not None:
+            return  # The operator resets the retained override in the power command.
         name = self._kv_name(identity)
         self._boot_device_override.pop(name, None)
         saved = self._boot_once_overrides.pop(name, None)
@@ -399,8 +424,82 @@ class KubeVirtDriver:
 
     # ── Virtual Media ──
 
-    def get_vmedia_state(self, identity):
+    def get_vmedia_state(self, identity, *, download=False):
+        if self.commands is not None:
+            if re.fullmatch(r"[0-9a-f]{32}", identity):
+                return self._command_media_source(identity)
+            if download:
+                return {}  # Public download paths require the unguessable token.
+            return self._command_media_state(identity)
         return self._vmedia_state.get(identity, {})
+
+    def _command_media_state(self, identity):
+        vm = self._media_vm(identity)
+        attached = [v for v in vm["spec"]["template"]["spec"].get("volumes", []) if v.get("name") == "vmedia-cd"]
+        if not attached:
+            return {}
+        if len(attached) != 1:
+            raise RuntimeError("bmc_media_import_changed")
+        dv_name = attached[0]["dataVolume"]["name"]
+        dv = self.custom_api.get_namespaced_custom_object(
+            group=_CDI_API_GROUP, version=_CDI_API_VERSION, namespace=self.namespace, plural=_DV_PLURAL, name=dv_name,
+        )
+        token = dv["spec"]["source"]["http"]["url"].rsplit("/", 1)[-1]
+        state = self._command_media_source(token)
+        current_vm = {key: vm["metadata"][key] for key in ("name", "uid")}
+        if state and (state["vm"] != current_vm or state["dv_name"] != dv_name):
+            raise RuntimeError("bmc_media_import_changed")
+        return {**state, "inserted": bool(state)}
+
+    def _command_media_source(self, token):
+        state = self.commands.media_source(token, self._media_vm)
+        if not state:
+            return {}
+        suffix = sha256(json.dumps(state["requestUid"], separators=(",", ":")).encode()).hexdigest()[:12]
+        name = state["vm"]["name"] + "-vmedia-" + suffix
+        try:
+            dv = self.custom_api.get_namespaced_custom_object(
+                group=_CDI_API_GROUP, version=_CDI_API_VERSION, namespace=self.namespace, plural=_DV_PLURAL, name=name,
+            )
+        except client.ApiException as error:
+            if error.status == 404:
+                return {}  # Ejected/retired media must not reappear after restart.
+            raise RuntimeError("bmc_media_source_unavailable") from None
+        if dv["metadata"].get("deletionTimestamp"):
+            return {}
+        self._verify_command_media(dv, state, token, name)
+        return {**state, "dv_name": name}
+
+    def _verify_command_media(self, dv, state, token, name):
+        try:
+            owner = {"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine", **state["vm"], "controller": True}
+            meta = dv["metadata"]
+            creation = json.loads(meta["annotations"]["troshka.redhat.com/bmc-media-command"])
+            expected_url = f"http://{os.environ['SUSHY_MEDIA_SERVICE']}.{self.namespace}.svc:8000/vmedia/download/{token}"
+            if (meta["name"] != name or not meta["uid"] or meta.get("ownerReferences") != [owner]
+                    or creation["uid"] != state["requestUid"] or creation["namespaceUid"] != self.commands.namespace_uid
+                    or creation["rootUid"] != self.commands.root["uid"]
+                    or dv["spec"]["source"] != {"http": {"url": expected_url}}):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("bmc_media_import_changed") from None
+
+    def _command_boot_state(self, identity):
+        annotations = self._get_vm(identity).get("spec", {}).get("template", {}).get("metadata", {}).get("annotations", {})
+        return json.loads(annotations.get("troshka.redhat.com/bmc-boot-override", "{}"))
+
+    def _insert_command(self, identity, image_url):
+        from uuid import uuid4
+
+        vm = self._media_vm(identity)
+        token = uuid4().hex
+        arguments = self.commands.media_arguments(token, identity, vm, image_url)
+        # The immutable request retains encrypted source data on an unknown outcome.
+        result = self.commands.submit(identity, vm, "insert", arguments)
+        dv_name = result["dvName"]
+        event, observed = self._wait_for_dv(dv_name)
+        self._vmedia_state[identity] = {"url": image_url, "inserted": True, "dv_name": dv_name,
+                                       "_dv_event": event, "_dv_result": observed}
 
     def _cleanup_stale_vmedia(self, identity, dv_name):
         """Remove leftover DV and CDROM from a previous attempt."""
@@ -481,10 +580,29 @@ class KubeVirtDriver:
         t.start()
         return event, result
 
+    def _media_vm(self, identity, expected_uid=None):
+        vm = self._get_vm(identity)
+        metadata = vm.get("metadata", {})
+        if (
+            metadata.get("name") != self._kv_name(identity)
+            or not metadata.get("uid")
+            or not metadata.get("resourceVersion")
+            or metadata.get("deletionTimestamp")
+        ):
+            raise ValueError("Virtual machine identity unavailable for virtual media")
+        if expected_uid is not None and metadata["uid"] != expected_uid:
+            raise ValueError("Virtual machine identity changed during virtual media insertion")
+        return vm
+
     def insert_image(self, identity, image_url, proxy_base_url):
         """Create CDI DataVolume, attach CDROM to VM, return immediately."""
+        if self.commands is not None:
+            with self._command_media_lock:
+                self._insert_command(identity, image_url)
+            return
         name = self._kv_name(identity)
         dv_name = f"{name}{_VMEDIA_DV_SUFFIX}"
+        original = self._media_vm(identity)["metadata"]
 
         self.eject_image(identity)
         self._cleanup_stale_vmedia(identity, dv_name)
@@ -494,7 +612,17 @@ class KubeVirtDriver:
         dv_spec = {
             "apiVersion": f"{_CDI_API_GROUP}/{_CDI_API_VERSION}",
             "kind": "DataVolume",
-            "metadata": {"name": dv_name, "namespace": self.namespace},
+            "metadata": {
+                "name": dv_name,
+                "namespace": self.namespace,
+                "ownerReferences": [{
+                    "apiVersion": f"{_KUBEVIRT_API_GROUP}/{_KUBEVIRT_API_VERSION}",
+                    "kind": "VirtualMachine",
+                    "name": name,
+                    "uid": original["uid"],
+                    "controller": True,
+                }],
+            },
             "spec": {
                 "source": {"http": {"url": proxy_url}},
                 "pvc": {
@@ -517,7 +645,7 @@ class KubeVirtDriver:
 
         event, result = self._wait_for_dv(dv_name)
 
-        vm = self._get_vm(identity)
+        vm = self._media_vm(identity, expected_uid=original["uid"])
         volumes = list(
             vm.get("spec", {}).get("template", {}).get("spec", {}).get("volumes", [])
         )
@@ -550,6 +678,10 @@ class KubeVirtDriver:
             plural=_VM_PLURAL,
             name=name,
             body={
+                "metadata": {
+                    "uid": original["uid"],
+                    "resourceVersion": vm["metadata"]["resourceVersion"],
+                },
                 "spec": {
                     "template": {
                         "spec": {
@@ -575,6 +707,11 @@ class KubeVirtDriver:
         Checks the VM spec directly instead of relying on in-memory state,
         so ejecting works even if the BMC pod restarted since InsertMedia.
         """
+        if self.commands is not None:
+            with self._command_media_lock:
+                self.commands.submit(identity, self._get_vm(identity), "eject", {})
+                self._vmedia_state.pop(identity, None)
+            return
         self._vmedia_state.pop(identity, None)
         name = self._kv_name(identity)
         self._boot_device_override.pop(name, None)

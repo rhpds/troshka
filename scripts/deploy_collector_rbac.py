@@ -3,6 +3,7 @@
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 
 from deploy_release import oc
@@ -21,6 +22,20 @@ def read(kubeconfig, *args):
     return json.loads(oc(kubeconfig, "get", *args, "-o", "json"))
 
 
+def authority_profiles(domain):
+    profiles = domain["backend"].get("bmc_authorities", [])
+    require(isinstance(profiles, list) and len(profiles) <= 1, "Ambiguous BMC authority profile")
+    workloads = {r["namespace"] for key in ("project_roots", "cache_roots") for r in domain["pins"][key]}
+    for profile in profiles:
+        namespace = profile.get("namespace", "")
+        require(isinstance(namespace, str) and len(namespace) <= 63
+                and re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", namespace)
+                and namespace not in workloads, "Invalid BMC authority namespace")
+        require(profile.get("cluster_key") == domain["pins"]["provider_clusters"][0]["cluster_key"]
+                and bool(profile.get("namespace_uid")), "BMC authority identity mismatch")
+    return profiles
+
+
 def validate_domain(domain):
     """Reject replaced namespaces, project roots, clusters, or toolbox pods."""
     kc = domain["backend"]["kubeconfig"]
@@ -30,6 +45,11 @@ def validate_domain(domain):
         identity == pins["provider_clusters"][0]["cluster_key"],
         "Cluster identity changed",
     )
+    for profile in authority_profiles(domain):
+        namespace = read(kc, "namespace", profile["namespace"])
+        require(namespace["metadata"]["uid"] == profile["namespace_uid"]
+                and not namespace["metadata"].get("deletionTimestamp"),
+                "BMC authority namespace changed")
     owners = {}
     for root in pins["project_roots"]:
         ns = root["namespace"]
@@ -99,6 +119,7 @@ def render(domain, owners):
     )  # JSON is a YAML subset; no extra CLI dependency.
     caches = {r["namespace"] for r in domain["pins"]["cache_roots"]}
     namespaces = sorted(set(owners) | caches)
+    authorities = authority_profiles(domain)
     toolbox = domain["backend"]["toolbox"]
     inventory_name = NAME + "-inventory"
     objects = [
@@ -115,6 +136,7 @@ def render(domain, owners):
             "resources": ["namespaces"],
             "resourceNames": sorted(
                 set(namespaces) | {"kube-system", toolbox["namespace"]}
+                | {p["namespace"] for p in authorities}
             ),
             "verbs": ["get"],
         },
@@ -145,6 +167,14 @@ def render(domain, owners):
             binding("ClusterRole", inventory_name),
         ]
     )
+    for profile in authorities:
+        name = "troshka-bmc-authority-reader"
+        ns = profile["namespace"]
+        objects.extend([
+            {"apiVersion": API, "kind": "Role", "metadata": {"name": name, "namespace": ns},
+             "rules": [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get"]}]},
+            binding("Role", name, ns),
+        ])
     for ns in namespaces:
         role = copy.deepcopy(template)
         role["metadata"]["namespace"] = ns

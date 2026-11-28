@@ -29,6 +29,23 @@ delivery path; an overlay is temporary operational state.
    `started`, its worker exists, and deployment progress continues after backend
    restarts. Initialize Redis before inspecting `get_job_info` in a fresh process.
 
+## Quiescing RQ workers before a shared source rollout
+
+An RQ suspension flag alone does not prove that job pickup has stopped. Workers
+already blocked in a Redis dequeue can accept one job before returning to the
+suspension check. Inspect worker states as well as every started-job registry.
+For a bounded maintenance pause, retain an ownership token and expiry on the
+suspension key; do not overwrite or clear another operator's pause. Idle workers
+can be brought to the suspension check with tracked, harmless clock-read jobs,
+one per idle worker on its subscribed queue. Verify those jobs return and the
+workers become suspended. Existing application jobs must finish normally.
+
+Apply a shared rollout only when all affected workers are suspended and no jobs
+remain started. Keep the pause valid through rollout and runtime verification,
+then conditionally release only the pause owned by this operation. If draining
+exceeds the maintenance window, resume pickup and leave the deployment unchanged.
+Queued jobs must remain intact throughout; suspension does not cancel them.
+
 ## Deployment-monitor handoffs
 
 CDI disk imports and Kubernetes VMs continue independently of Troshka's RQ

@@ -168,8 +168,10 @@ def reconcile(api, root, namespace):
 
 
 def _validate(api, root, namespace, request, identity):
+    from helpers.bmc_mutation_journal import assert_drained
     from helpers.native_origin_operator import qualify
 
+    assert_drained(api, namespace)
     require(request.get("version") == 1 and request.get("drainId") and request.get("epoch"), "origin_drain_invalid")
     require(request.get("intentId") == root.get("spec", {}).get("originCheckpoint", {}).get("intentId")
             and request.get("rootUid") == root["metadata"]["uid"]

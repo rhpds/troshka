@@ -798,6 +798,24 @@ async def _recreate_kubevirt_vm(
             raise
 
 
+def _verify_created_vm_retry(custom_api, namespace, kv_vm, kv_vm_name, domain_uuid):
+    """Resume only the retained VM generation owned by this TroshkaVM."""
+    existing = custom_api.get_namespaced_custom_object(
+        group=_KUBEVIRT_API, version="v1", namespace=namespace,
+        plural="virtualmachines", name=kv_vm_name,
+    )
+    metadata = existing.get("metadata", {})
+    expected_owners = kv_vm.get("metadata", {}).get("ownerReferences", [])
+    if (
+        metadata.get("uid") != domain_uuid
+        or metadata.get("name") != kv_vm_name
+        or metadata.get("deletionTimestamp")
+        or not expected_owners
+        or metadata.get("ownerReferences") != expected_owners
+    ):
+        raise CheckpointHold("origin_created_vm_identity_mismatch")
+
+
 async def _create_or_adopt_kubevirt_vm(
     custom_api,
     namespace,
@@ -806,6 +824,7 @@ async def _create_or_adopt_kubevirt_vm(
     existing_kv_name,
     patch=None,
     proactive_warnings=None,
+    existing_domain_uuid="",
 ):
     """Create a KubeVirt VM, handling 409 conflict with delete-and-recreate."""
     try:
@@ -819,6 +838,11 @@ async def _create_or_adopt_kubevirt_vm(
         logger.info(f"Created KubeVirt VM {kv_vm_name}")
     except client.ApiException as e:
         if e.status == 409:
+            if existing_domain_uuid:
+                _verify_created_vm_retry(
+                    custom_api, namespace, kv_vm, kv_vm_name, existing_domain_uuid
+                )
+                return existing_domain_uuid
             if existing_kv_name:
                 logger.info(
                     f"KubeVirt VM {kv_vm_name} already exists (previously created), adopting"
@@ -903,8 +927,11 @@ def _ensure_provider_exec_rbac(namespace):
             raise
 
 
-def _ensure_bmc_sa_and_rbac(namespace, core_api, custom_api):
+def _ensure_bmc_sa_and_rbac(namespace, core_api, custom_api, *, commands=False):
     """Create BMC service account, patch SCC, and create RBAC role/binding."""
+    from helpers.bmc import bmc_role_rules
+    from helpers.managed_power import require
+
     try:
         core_api.create_namespaced_service_account(
             namespace=namespace,
@@ -948,35 +975,16 @@ def _ensure_bmc_sa_and_rbac(namespace, core_api, custom_api):
                 "apiVersion": _RBAC_API_VERSION,
                 "kind": "Role",
                 "metadata": {"name": "troshka-bmc", "namespace": namespace},
-                "rules": [
-                    {
-                        "apiGroups": [_KUBEVIRT_API],
-                        "resources": ["virtualmachines"],
-                        "verbs": ["get", "list", "patch"],
-                    },
-                    {
-                        # delete is required so the BMC can force-restart a VMI
-                        # (Redfish ForceRestart) to pick up a newly-attached CDROM.
-                        "apiGroups": [_KUBEVIRT_API],
-                        "resources": ["virtualmachineinstances"],
-                        "verbs": ["get", "list", "patch", "delete"],
-                    },
-                    {
-                        "apiGroups": [_CDI_API],
-                        "resources": ["datavolumes"],
-                        "verbs": ["create", "get", "list", "delete"],
-                    },
-                    {
-                        "apiGroups": [""],
-                        "resources": ["persistentvolumeclaims"],
-                        "verbs": ["get", "list"],
-                    },
-                ],
+                "rules": bmc_role_rules(commands),
             },
         )
     except client.ApiException as e:
         if e.status != 409:
             raise
+        if commands:
+            existing = rbac_api.read_namespaced_role("troshka-bmc", namespace)
+            serialized = client.ApiClient().sanitize_for_serialization(existing)
+            require(serialized.get("rules") == bmc_role_rules(True), "bmc_role_cutover_required")
     try:
         rbac_api.create_namespaced_role_binding(
             namespace=namespace,
@@ -1250,7 +1258,7 @@ async def vm_create(meta, namespace, name, body, patch, **_):
 
     kv_vm_name = kv_vm["metadata"]["name"]
     existing_kv_name = body.get("status", {}).get("kubevirtVmName", "")
-    await managed_await(_create_or_adopt_kubevirt_vm(
+    verified_domain_uuid = await managed_await(_create_or_adopt_kubevirt_vm(
         custom_api,
         namespace,
         kv_vm,
@@ -1258,12 +1266,13 @@ async def vm_create(meta, namespace, name, body, patch, **_):
         existing_kv_name,
         patch=patch,
         proactive_warnings=proactive_warnings,
+        existing_domain_uuid=body.get("status", {}).get("domainUuid", ""),
     ))
 
     # Read back the KubeVirt VM's UID as the domain UUID (same pattern as
     # troshkad reading domain_uuid from virsh define)
     try:
-        created_vm = cast(
+        created_vm = {"metadata": {"uid": verified_domain_uuid}} if verified_domain_uuid else cast(
             dict,
             custom_api.get_namespaced_custom_object(
                 group=_KUBEVIRT_API,
@@ -1279,6 +1288,8 @@ async def vm_create(meta, namespace, name, body, patch, **_):
     except Exception:
         domain_uuid = ""
     patch.status["domainUuid"] = domain_uuid
+    if domain_uuid:
+        patch.status["kubevirtVmName"] = kv_vm_name
 
     _setup_bmc(spec, namespace, core_api, custom_api)
 

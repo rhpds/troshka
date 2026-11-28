@@ -12,6 +12,13 @@ import pytest
 from unittest.mock import MagicMock, patch, call
 
 
+def _legacy_bmc_driver(driver_class):
+    """Build the legacy test double without initializing Kubernetes clients."""
+    driver = driver_class.__new__(driver_class)
+    driver.commands = None
+    return driver
+
+
 @pytest.fixture
 def _no_real_cluster_requests(monkeypatch):
     """Make swallowed client errors observable without touching live clients."""
@@ -4312,6 +4319,40 @@ class TestEnsureGoldenPvc:
 
 
 class TestCreateOrAdoptKubevirtVm:
+    @pytest.mark.parametrize("mismatch", [None, "uid", "owner", "deleting"])
+    def test_partial_creation_retry_requires_exact_identity(self, mismatch):
+        from kubernetes.client import ApiException
+
+        from handlers.vm import _create_or_adopt_kubevirt_vm
+        from helpers.native_origin_checkpoint import CheckpointHold
+
+        owner = {"apiVersion": "troshka.io/v1alpha1", "kind": "TroshkaVM",
+                 "name": "vm-abc", "uid": "owner-uid", "controller": True}
+        kv_vm = {"metadata": {"name": "troshka-vm-abc", "ownerReferences": [owner]}}
+        metadata = {"name": "troshka-vm-abc", "uid": "created-uid",
+                    "ownerReferences": [dict(owner)]}
+        if mismatch == "uid":
+            metadata["uid"] = "replacement-uid"
+        elif mismatch == "owner":
+            metadata["ownerReferences"][0]["uid"] = "other-owner"
+        elif mismatch == "deleting":
+            metadata["deletionTimestamp"] = "2026-11-28T00:00:00Z"
+        custom_api = MagicMock()
+        custom_api.create_namespaced_custom_object.side_effect = ApiException(status=409)
+        custom_api.get_namespaced_custom_object.return_value = {"metadata": metadata}
+        operation = _create_or_adopt_kubevirt_vm(
+            custom_api, "ns1", kv_vm, "troshka-vm-abc", "",
+            existing_domain_uuid="created-uid",
+        )
+        if mismatch:
+            with pytest.raises(CheckpointHold):
+                asyncio.run(operation)
+        else:
+            assert asyncio.run(operation) == "created-uid"
+            custom_api.get_namespaced_custom_object.assert_called_once()
+        custom_api.delete_namespaced_custom_object.assert_not_called()
+        assert custom_api.create_namespaced_custom_object.call_count == 1
+
     def test_creates_vm(self):
         from handlers.vm import _create_or_adopt_kubevirt_vm
 
@@ -5011,7 +5052,7 @@ class TestKubeVirtDriverGetPowerState:
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
         mock_config.load_incluster_config.return_value = None
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -5027,7 +5068,7 @@ class TestKubeVirtDriverGetPowerState:
         from kubernetes.client import ApiException
 
         mock_config.load_incluster_config.return_value = None
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5042,7 +5083,7 @@ class TestKubeVirtDriverGetPowerState:
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
         mock_config.load_incluster_config.return_value = None
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5058,7 +5099,7 @@ class TestKubeVirtDriverSetPowerState:
     def test_power_on(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5073,7 +5114,7 @@ class TestKubeVirtDriverSetPowerState:
     def test_force_off(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5090,7 +5131,7 @@ class TestKubeVirtDriverSetPowerState:
     def test_force_restart(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5108,7 +5149,7 @@ class TestKubeVirtDriverGetSystems:
     def test_lists_systems_by_uid(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5125,7 +5166,7 @@ class TestKubeVirtDriverGetSystems:
     def test_uses_vm_map_keys_when_populated(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"dom-uuid-1": "troshka-vm-vm1", "dom-uuid-2": "troshka-vm-vm2"}
@@ -5138,7 +5179,7 @@ class TestKubeVirtDriverGetSystems:
     def test_empty_list(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5152,7 +5193,7 @@ class TestKubeVirtDriverGetBootDevice:
     def test_hdd_boot_device(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5182,7 +5223,7 @@ class TestKubeVirtDriverGetBootDevice:
     def test_pxe_boot_device(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5209,7 +5250,7 @@ class TestKubeVirtDriverGetBootDevice:
     def test_no_boot_order_defaults_hdd(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5236,7 +5277,7 @@ class TestKubeVirtDriverGetBootMode:
     def test_uefi_mode(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5258,7 +5299,7 @@ class TestKubeVirtDriverGetBootMode:
     def test_legacy_mode(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5274,7 +5315,7 @@ class TestKubeVirtDriverGetTotalMemory:
     def test_memory_in_mi(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5294,7 +5335,7 @@ class TestKubeVirtDriverGetTotalMemory:
     def test_memory_in_gi(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5314,7 +5355,7 @@ class TestKubeVirtDriverGetTotalCpus:
     def test_returns_core_count(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5328,7 +5369,7 @@ class TestKubeVirtDriverGetTotalCpus:
     def test_defaults_to_1(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5344,7 +5385,7 @@ class TestKubeVirtDriverGetNics:
     def test_returns_nics(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -5376,7 +5417,7 @@ class TestKubeVirtDriverKvName:
     def test_maps_from_vm_map(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.vm_map = {"uuid-123": "kv-vm-mapped"}
 
         assert driver._kv_name("uuid-123") == "kv-vm-mapped"
@@ -5385,7 +5426,7 @@ class TestKubeVirtDriverKvName:
     def test_strips_slashes(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.vm_map = {"vm1": "kv-1"}
 
         assert driver._kv_name("/vm1/") == "kv-1"
@@ -5394,7 +5435,7 @@ class TestKubeVirtDriverKvName:
     def test_identity_passthrough(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.vm_map = {}
 
         assert driver._kv_name("unmapped-vm") == "unmapped-vm"
@@ -5405,7 +5446,7 @@ class TestKubeVirtDriverGetBootOverrideEnabled:
     def test_once_when_override_exists(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.vm_map = {}
         driver._boot_once_overrides = {"vm1": {"disks": [], "interfaces": []}}
 
@@ -5415,7 +5456,7 @@ class TestKubeVirtDriverGetBootOverrideEnabled:
     def test_continuous_when_no_override(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.vm_map = {}
         driver._boot_once_overrides = {}
 
@@ -10105,7 +10146,7 @@ class TestKubeVirtDriverSetBootDeviceOnce:
     def test_boot_once_saves_overrides(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -10145,7 +10186,7 @@ class TestKubeVirtDriverSetBootDeviceOnce:
     def test_boot_continuous_clears_overrides(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -10178,7 +10219,7 @@ class TestKubeVirtDriverRevertBootOnce:
     def test_revert_restores_saved_boot_orders(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -10232,7 +10273,7 @@ class TestKubeVirtDriverRevertBootOnce:
     def test_revert_noop_when_no_saved_override(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -10252,7 +10293,7 @@ class TestKubeVirtDriverGetBootModeExtended:
     def test_returns_uefi_when_efi_present(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -10275,7 +10316,7 @@ class TestKubeVirtDriverGetBootModeExtended:
     def test_returns_legacy_when_no_efi(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -10294,7 +10335,7 @@ class TestKubeVirtDriverGetBootModeExtended:
     def test_returns_legacy_when_no_firmware(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -10314,7 +10355,7 @@ class TestKubeVirtDriverGetVmi404:
         from images.bmc.kubevirt_driver import KubeVirtDriver
         from kubernetes.client import ApiException
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -10330,7 +10371,7 @@ class TestKubeVirtDriverGetVmi404:
         from images.bmc.kubevirt_driver import KubeVirtDriver
         from kubernetes.client import ApiException
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}
@@ -10350,7 +10391,7 @@ class TestKubeVirtDriverPatchVmDevices:
     def test_patch_vm_devices_calls_api(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -10379,7 +10420,7 @@ class TestKubeVirtDriverDeleteVmi:
     def test_delete_vmi_success(self, mock_config):
         from images.bmc.kubevirt_driver import KubeVirtDriver
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {"vm1": "kv-vm-1"}
@@ -10393,7 +10434,7 @@ class TestKubeVirtDriverDeleteVmi:
         from images.bmc.kubevirt_driver import KubeVirtDriver
         from kubernetes.client import ApiException
 
-        driver = KubeVirtDriver.__new__(KubeVirtDriver)
+        driver = _legacy_bmc_driver(KubeVirtDriver)
         driver.custom_api = MagicMock()
         driver.namespace = "ns1"
         driver.vm_map = {}

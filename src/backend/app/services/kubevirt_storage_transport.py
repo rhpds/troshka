@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.schemas.native_snapshot_custody import SnapshotJournalProfile
+    from app.services.native_collection_config import BmcAuthorityProfile
 
 import json
 import os
@@ -466,6 +467,7 @@ class RbdReader:
     """Explicit reader interface with configured pool and CSI journal ownership."""
 
     snapshot_profiles: list["SnapshotJournalProfile"]
+    bmc_authorities: list["BmcAuthorityProfile"]
 
     def __init__(self, transport, ceph_fsid, pools, capability):
         self.transport, self.ceph_fsid, self.pools, self.capability = (

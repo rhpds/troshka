@@ -1389,10 +1389,13 @@ KV_MOD = "app.services.providers.kubevirt"
 
 def _mock_deploy_session(project, host=None):
     """Build a mock session that routes query().filter_by() calls by ID."""
+    from app.core.encryption import encrypt
+
     mock_session = MagicMock()
     _lookup = {PROJECT_ID: project}
     _lookup[project.owner_id] = MagicMock(
-        ocp_pull_secret="encrypted-pull-secret", pull_through_registry=False
+        ocp_pull_secret=encrypt('{"auths":{"quay.io":{"auth":"dXNlcjpwYXNz"}}}'),
+        pull_through_registry=False,
     )
     if host:
         _lookup[host.id] = host
@@ -1879,6 +1882,14 @@ class TestStartProjectAsync:
 
 class TestDeployProjectInner:
     """Tests for _deploy_project_inner and its sub-functions."""
+
+    @pytest.fixture(autouse=True)
+    def registry_available(self, monkeypatch):
+        # Keep credential parsing real; only replace the remote registry probe.
+        monkeypatch.setattr(
+            "app.services.ocp.pull_through_registry.probe_pull_through_registry",
+            lambda *args, **kwargs: None,
+        )
 
     @patch(f"{SVC}.maybe_start_ocp_health_monitor")
     @patch(f"{SVC}.notify_project")

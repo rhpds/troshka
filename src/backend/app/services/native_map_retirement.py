@@ -10,6 +10,23 @@ from app.services.native_binding_retirement import require
 PHASE = "map-storage-verified"
 
 
+def pending_retirements(db, project_id=None):
+    """Lifecycle finalization alone does not retire an enrolled storage root."""
+    from app.services.quota_cleanup import settled_root_keys
+
+    released = [
+        work
+        for work in cleanup.states(db, project_id)
+        if work.phase in {"orphan_reclaim", "finalized"}
+        and work.authority.domain_id is not None
+        and work.authority.root is not None
+    ]
+    if not released:
+        return []
+    retired = settled_root_keys(db)
+    return [work for work in released if root_key(work.authority.root) not in retired]
+
+
 def _source(db, work):
     from app.services.native_teardown_map import reclaim_targets
 

@@ -311,6 +311,7 @@ class TestDeployOperator:
     ):
         mock_clients.return_value = (MagicMock(), MagicMock(), MagicMock())
         provider = _make_provider()
+        provider.get_credentials.return_value = {"namespace": "troshka-operator"}
 
         # Order matches _deploy_operator manifest_order.
         manifest_order_bodies = [
@@ -347,12 +348,23 @@ class TestDeployOperator:
 
         with patch("builtins.open", mock_open(read_data="")), patch(
             "yaml.safe_load_all", side_effect=fake_safe_load_all
-        ), patch("app.services.providers.kubevirt.ensure_troshka_namespaced_rbac"):
+        ), patch(
+            "app.services.providers.kubevirt._load_provider_rbac_docs", return_value=[]
+        ), patch(
+            "app.services.providers.kubevirt.ensure_troshka_namespaced_rbac"
+        ):
             _deploy_operator(provider)
 
-        # Namespaced manifests (Namespace, ServiceAccount, Deployment) are applied;
-        # cluster RBAC (ClusterRole, ClusterRoleBinding) is verify-only.
-        assert mock_apply.call_count == 3
+        # System namespaces precede the operator resources; cluster RBAC remains
+        # administrator-owned and verify-only.
+        assert [(call.args[0], call.args[1]) for call in mock_apply.call_args_list] == [
+            ("Namespace", "troshka"),
+            ("Namespace", "troshka-cache"),
+            ("Namespace", "troshka-operator"),
+            ("Namespace", "troshka-operator"),
+            ("ServiceAccount", "sa"),
+            ("Deployment", "op"),
+        ]
         assert mock_verify.call_count == 2
         mock_crds.assert_called_once()
 

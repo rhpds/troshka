@@ -2659,11 +2659,20 @@ def _override_deps(user=None, db=None):
     from app.core.auth import get_current_user
     from app.core.database import get_db
     from app.main import app
+    from app.models.user import User
 
     if user is None:
         user = _mock_user()
     if db is None:
         db = MagicMock()
+    # Owner access checks query User separately from the project. Returning the
+    # project for both models invents MagicMock date bounds and credentials.
+    project_query = db.query.return_value
+    owner_query = MagicMock()
+    owner_query.filter_by.return_value.first.return_value = User(
+        id="user-1", email="owner@example.com", pull_through_registry=False
+    )
+    db.query.side_effect = lambda model: owner_query if model is User else project_query
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[get_db] = lambda: db
     try:

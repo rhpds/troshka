@@ -153,7 +153,16 @@ def test_manual_retirement_rejects_incomplete_or_changed_proof(manual_case, faul
 
 
 @pytest.mark.parametrize(
-    "remaining", [False, True, "unavailable", "truncated", "wrong_id"]
+    "remaining",
+    [
+        False,
+        True,
+        "unavailable",
+        "truncated",
+        "wrong_id",
+        "empty",
+        "empty_namespace_reappears",
+    ],
 )
 def test_provider_verification_checks_full_private_image_absence(
     manual_case, remaining
@@ -169,6 +178,19 @@ def test_provider_verification_checks_full_private_image_absence(
         scope = manual._scope(
             q.manual_work, manual._manual_evidence(db, q.manual_work).payload
         )
+    original_key = scope.owned_images[0]
+    if remaining in {"empty", "empty_namespace_reappears"}:
+        from app.schemas.native_project_cleanup import StorageLiabilities
+
+        liabilities = StorageLiabilities()
+        scope = scope.model_copy(
+            update={
+                "owned_images": [],
+                "bindings": [],
+                "liabilities": liabilities,
+                "inventory_digest": digest(liabilities.model_dump(mode="json")),
+            }
+        )
 
     def result(value):
         return ReadResult(
@@ -176,10 +198,15 @@ def test_provider_verification_checks_full_private_image_absence(
         )
 
     class Kube:
+        namespace_reads = 0
+
         def cluster_identity(self):
             return q.root.cluster_key
 
         def namespace_if_exists(self, name):
+            self.namespace_reads += 1
+            if remaining == "empty_namespace_reappears" and self.namespace_reads > 1:
+                return {"metadata": {"uid": "replacement-namespace"}}
             return None
 
         def pvs(self):
@@ -197,15 +224,16 @@ def test_provider_verification_checks_full_private_image_absence(
         )
 
         def cluster_identity(self):
-            return result(scope.owned_images[0].ceph_fsid)
+            return result(original_key.ceph_fsid)
 
         def pool_identity(self):
-            return result([{"poolnum": scope.owned_images[0].pool_id}])
+            return result([{"poolnum": original_key.pool_id}])
 
         def command_version(self):
             return result("test")
 
         def images_inventory(self, keys, *, max_objects):
+            assert keys, "The image inventory transport rejects an empty selection"
             if remaining == "unavailable":
                 return ReadResult(status="unavailable", collected_at=datetime.now(UTC))
             proofs = []
@@ -219,13 +247,16 @@ def test_provider_verification_checks_full_private_image_absence(
                 proofs.append(original.model_copy(update=changes))
             return result(proofs[:-1] if remaining == "truncated" else proofs)
 
-    if remaining:
+    if remaining and remaining != "empty":
         with pytest.raises((ValueError, AccountingUnavailable)):
             manual.observe(scope, Kube(), Backend(), CollectionLimits())
     else:
         inventory, images = manual.observe(scope, Kube(), Backend(), CollectionLimits())
         assert inventory.retiring_roots[0].objects_absent
         assert all(i.absence.excludes(i.key) for i in images)
+        if remaining == "empty":
+            assert images == []
+            manual._verify(scope, inventory, images)
 
 
 def test_shared_image_must_survive_manual_retirement(manual_case):

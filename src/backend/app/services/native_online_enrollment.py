@@ -244,7 +244,10 @@ def verify_namespace_ownership(kube, root, *, producers=(), require_mounts=False
         if module.cleanup_bootstrap(value, by_uid) is None:
             module.verify_chain(value, live, by_uid)
     if require_mounts:
-        module.verify_mounts(full)
+        from helpers.bmc_media_storage import qualify
+
+        media = qualify(full, by_uid, api)
+        module.verify_mounts(full, media=media)
     return pins
 
 
@@ -433,6 +436,9 @@ class ReadOnlyManaged:
         from app.services.native_managed_power import helpers
 
         self._reader = helpers().PowerClient(getattr(kube, "custody_api", kube.api))
+        self._bmc_profiles = tuple(
+            getattr(getattr(kube, "rbd_reader", None), "bmc_authorities", ())
+        )
         self._reader.begin_inventory()
         if scan_deadline is not None:
             # Snapshot verification shares one deadline across API and Ceph reads.
@@ -444,6 +450,26 @@ class ReadOnlyManaged:
 
     def get(self, kind, namespace, name):
         return self._reader.get(kind, namespace, name)
+
+    def find(self, kind, namespace, name):
+        return self._reader.find(kind, namespace, name)
+
+    def bmc_authority(self, root):
+        from helpers.bmc_authority_reader import Reader
+
+        cluster = self.get("Namespace", None, "kube-system")["metadata"]["uid"]
+        profiles = [p for p in self._bmc_profiles if p.cluster_key == cluster]
+        _require(
+            len(profiles) == 1, "BMC authority profile required for custody cluster"
+        )
+        profile = profiles[0]
+        return Reader(
+            self,
+            cluster,
+            profile.namespace,
+            profile.namespace_uid,
+            root["metadata"]["namespace"],
+        )
 
 
 def _cleanup_custody_pins(values, expected):

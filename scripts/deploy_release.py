@@ -25,6 +25,7 @@ IMAGES = (
 APP_ROLES = ("backend", "frontend")
 OPERATOR_ROLES = tuple(role for role in IMAGES if role not in APP_ROLES)
 CLUSTER_ROLLOUT_ROLES = ("operator", "dnsmasq", "gateway", "bmc", "vnc-proxy")
+OPERATOR_CHILD_ROLES = ("dnsmasq", "gateway", "tools", "bmc", "vnc-proxy")
 CRD_RBAC_PATHS = (
     "src/operator/crds/",
     "src/operator/deploy/clusterrole.yaml",
@@ -555,19 +556,23 @@ def wait_rollout(kc, namespace, name):
     )
 
 
-def sync_operator_identity(kc, dep):
-    """Sync the operator's identity and singleton Recreate rollout contract."""
+def sync_operator_identity(kc, dep, image_tag=None):
+    """Sync operator identity, child image release, and singleton rollout contract."""
     operators = [container for container in dep["spec"]["template"]["spec"]["containers"]
                  if image_role(container["image"]) == "operator"]
     if not operators:
         return False
     wanted = [{"name": key, "valueFrom": {"fieldRef": {"fieldPath": path}}} for key, path in (
         ("POD_NAME", "metadata.name"), ("POD_NAMESPACE", "metadata.namespace"), ("POD_UID", "metadata.uid"))]
+    if image_tag is not None:
+        wanted.append({"name": "IMAGE_TAG", "value": image_tag})
     containers = []
     for container in operators:
         current = {entry["name"]: entry for entry in container.get("env", [])}
         if any(not _identity_env_matches(current.get(entry["name"]), entry) for entry in wanted):
-            containers.append({"name": container["name"], "env": [{**entry, "value": None} for entry in wanted]})
+            containers.append({"name": container["name"], "env": [
+                {**entry, **({"valueFrom": None} if "value" in entry else {"value": None})}
+                for entry in wanted]})
     spec = {}
     if dep["spec"].get("replicas", 1) != 1:
         spec["replicas"] = 1
@@ -585,6 +590,8 @@ def sync_operator_identity(kc, dep):
 
 
 def _identity_env_matches(current, wanted):
+    if "value" in wanted:
+        return bool(current) and current.get("value") == wanted["value"] and not current.get("valueFrom")
     if not current or current.get("value"):
         return False
     expected = wanted["valueFrom"]["fieldRef"]["fieldPath"]
@@ -597,7 +604,7 @@ def update_deployment(kc, dep, expected, image_tag="production"):
     dep = read_deployment(kc, namespace, name)
     preflight_networks(kc, dep)
     preflight_scc(kc, dep)
-    identity_changed = sync_operator_identity(kc, dep)
+    identity_changed = sync_operator_identity(kc, dep, image_tag=image_tag)
     try:
         verify_live(kc, namespace, name, expected)
         if not identity_changed:
@@ -875,6 +882,10 @@ def release_plan(tag, baseline="production"):
     """Summarize which image roles and CRD/RBAC paths changed for this release."""
     previous = previous_release_tag(tag)
     _, changed = roles_changed_since(tag, baseline)
+    cluster_roles = set(changed) & set(CLUSTER_ROLLOUT_ROLES)
+    if set(changed) & set(OPERATOR_CHILD_ROLES):
+        # The controller selects future child images through its IMAGE_TAG env.
+        cluster_roles.add("operator")
     return {
         "tag": tag,
         "previous_tag": previous,
@@ -886,7 +897,7 @@ def release_plan(tag, baseline="production"):
         ],
         "app_roles_changed": [role for role in changed if role in APP_ROLES],
         "cluster_roles_changed": [
-            role for role in changed if role in CLUSTER_ROLLOUT_ROLES
+            role for role in CLUSTER_ROLLOUT_ROLES if role in cluster_roles
         ],
         "apply_crds_rbac": "operator" in changed or git_paths_changed(previous, "HEAD", CRD_RBAC_PATHS),
     }

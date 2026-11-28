@@ -77,6 +77,14 @@ class ManagedPowerError(ValueError):
     """Only fixed reason codes may cross the API boundary."""
 
 
+class ManagedAPIDenied(ManagedPowerError):
+    """The API explicitly returned Forbidden; no request outcome is inferred."""
+
+
+class ManagedAPIConflict(ManagedPowerError):
+    """Verified Kubernetes rejection of a UID/RV-conditional DELETE."""
+
+
 def require(condition, reason="managed_profile_unsupported"):
     if not condition:
         raise ManagedPowerError(reason)
@@ -391,12 +399,27 @@ class PowerClient:
     def begin_inventory(self):
         self.deadline = time.monotonic() + 55
 
+    def bmc_authority(self, root):
+        from helpers.bmc_authority_reader import Reader
+        from helpers.bmc_command_authority import configured
+
+        authority = configured(self, root["metadata"]["namespace"])
+        require(authority is not None, "bmc_media_authority_required")
+        cluster = self.get("Namespace", None, "kube-system")["metadata"]["uid"]
+        return Reader(self, cluster, authority.namespace, authority.namespace_uid, authority.target)
+
     def timeout(self):
         remaining = 5 if self.deadline is None else self.deadline - time.monotonic()
         require(remaining > 0, "managed_observation_timeout")
         return min(5, remaining)
 
-    def request(self, method, kind, namespace, name=None, body=None, status=False, allow_absent=False):
+    def request(self, method, kind, namespace, name=None, body=None, status=False, allow_absent=False, finalize=False, bmc_pending=False, bmc_continue=None):
+        require(not bmc_pending or (method == "GET" and kind == "ConfigMap" and name is None
+                                   and isinstance(namespace, str) and bool(namespace)), "bmc_request_scope_invalid")
+        require(bmc_continue is None or (bmc_pending and isinstance(bmc_continue, str)
+                                        and len(bmc_continue) <= 4096), "bmc_request_cursor_invalid")
+        require(not finalize or (method == "PUT" and kind == "Namespace" and namespace is None
+                                 and bool(name) and not status), "namespace_finalize_scope_invalid")
         require(kind not in SNAPSHOT_READ_KINDS or method == "GET", "snapshot_controller_resource_read_only")
         version, plural = (KINDS | CLEANUP_KINDS | SNAPSHOT_READ_KINDS)[kind]
         prefix = "/api/" if version == "v1" else "/apis/"
@@ -408,6 +431,8 @@ class PowerClient:
             path += "/" + quote(name, safe="")
         if status:
             path += "/status"
+        if finalize:
+            path += "/finalize"
         # No retry of ambiguous mutations. Kubernetes identifiers are validated
         # by the API; provider/root identities originate from retained objects.
         from urllib3 import Timeout
@@ -417,6 +442,10 @@ class PowerClient:
             "application/json-patch+json" if method == "PATCH" else "application/json"
         )
         query = [("limit", "1001")] if method == "GET" and name is None else []
+        if bmc_pending:
+            query = [("limit", "32"), ("labelSelector", "troshka.redhat.com/bmc-command-request=v1,!troshka.redhat.com/bmc-command-observed")]
+            if bmc_continue:
+                query.append(("continue", bmc_continue))
         self.api.update_params_for_auth(headers, query, ["BearerToken"])
         response = self.api.rest_client.pool_manager.request(
             method,
@@ -432,6 +461,9 @@ class PowerClient:
         try:
             if allow_absent and response.status == 404:
                 return None
+            if response.status == 403:
+                raise ManagedAPIDenied("managed_api_forbidden")
+            self._delete_conflict(response, method, kind, name, body)
             require(200 <= response.status < 300, "managed_api_unavailable")
             raw = response.read(4 * 1024 * 1024 + 1)
             require(len(raw) <= 4 * 1024 * 1024, "managed_response_limit")
@@ -441,8 +473,48 @@ class PowerClient:
         finally:
             response.close()
 
+    def _delete_conflict(self, response, method, kind, name, body):
+        if response.status != 409 or method != "DELETE" or not name or not isinstance(body, dict):
+            return
+        preconditions = body.get("preconditions", {})
+        require(all(isinstance(preconditions.get(k), str) and preconditions[k]
+                    for k in ("uid", "resourceVersion")), "managed_api_unavailable")
+        raw = response.read(64 * 1024 + 1)
+        require(len(raw) <= 64 * 1024, "managed_response_limit")
+        value = json.loads(raw)
+        version, plural = (KINDS | CLEANUP_KINDS)[kind]
+        group = version.split("/")[0] if "/" in version else ""
+        details = value.get("details", {})
+        require(value.get("kind") == "Status" and value.get("apiVersion") == "v1"
+                and value.get("status") == "Failure" and value.get("code") == 409
+                and value.get("reason") == "Conflict" and details.get("name") == name
+                and details.get("kind") in {kind, plural} and details.get("group", "") == group,
+                "managed_api_unavailable")
+        raise ManagedAPIConflict("managed_api_delete_conflict")
+
     def get(self, kind, namespace, name):
         return self.request("GET", kind, namespace, name)
+
+    def bmc_requests(self, namespace, continuation=None):
+        value = self.request("GET", "ConfigMap", namespace, bmc_pending=True, bmc_continue=continuation)
+        rows = value.get("items")
+        require(isinstance(rows, list) and len(rows) <= 32, "bmc_request_batch_invalid")
+        for row in rows:
+            require(row["metadata"].get("namespace") == namespace, "bmc_request_scope_invalid")
+            row.setdefault("kind", "ConfigMap")
+            row.setdefault("apiVersion", "v1")
+        cursor = value.get("metadata", {}).get("continue") or None
+        require(cursor is None or (isinstance(cursor, str) and len(cursor) <= 4096), "bmc_request_cursor_invalid")
+        return rows, cursor
+
+    def finalize_namespace(self, value, finalizers):
+        meta = value["metadata"]
+        require(value.get("kind") == "Namespace" and meta.get("uid") and meta.get("resourceVersion"),
+                "namespace_finalize_identity_invalid")
+        body = {"apiVersion": "v1", "kind": "Namespace",
+                "metadata": deepcopy(meta), "spec": deepcopy(value.get("spec", {}))}
+        body["spec"]["finalizers"] = list(finalizers)
+        return self.request("PUT", "Namespace", None, meta["name"], body, finalize=True)
 
     def find(self, kind, namespace, name):
         return self.request("GET", kind, namespace, name, allow_absent=True)
@@ -613,9 +685,15 @@ def inventory(api, root, *, deployment_support=True):
     require(len(by_uid) == len(all_rows), "managed_identity_duplicate")
     from helpers.native_custody import evidence
     if evidence(root) is not None:
-        for secret in api.rows("Secret", namespace):
-            require(secret["metadata"]["uid"] not in by_uid, "managed_identity_duplicate")
-            by_uid[secret["metadata"]["uid"]] = secret
+        from helpers.bmc_media_bootstrap import name as media_name
+
+        for kind in ("Secret", "Service"):
+            for support in api.rows(kind, namespace):
+                if kind == "Service" and support["metadata"]["name"] != media_name(root):
+                    continue  # Other Services still belong to retained_support().
+                require(support["metadata"]["uid"] not in by_uid, "managed_identity_duplicate")
+                by_uid[support["metadata"]["uid"]] = support
+        require(len(by_uid) <= 1000, "managed_inventory_limit")
     for value in all_rows[1:]:
         verify_chain(value, root, by_uid)
     if deployment_support and root.get("status", {}).get("managedDeployment", {}).get(
@@ -716,6 +794,9 @@ def validate_profile_nodes(topology, custody):
 
 
 def verify_storage(rows, by_uid, api, *, custody=False):
+    from helpers.bmc_media_storage import qualify
+
+    media = qualify(rows, by_uid, api) if custody else {}
     runtime_kinds = {"Pod", "VirtualMachineInstance", "ReplicaSet"}
     for kind in ("PersistentVolumeClaim", "DataVolume"):
         for value in rows[kind]:
@@ -727,7 +808,8 @@ def verify_storage(rows, by_uid, api, *, custody=False):
             from helpers.native_custody import persistent_state
             require(
                 parent["kind"] not in runtime_kinds | {"VirtualMachine", "Deployment"}
-                or (custody and persistent_state(value, parent)),
+                or (custody and persistent_state(value, parent))
+                or (kind == "DataVolume" and media.get(value["metadata"]["name"]) == parent["metadata"]["uid"]),
                 "managed_storage_not_retained",
             )
             if kind == "DataVolume":
@@ -737,11 +819,14 @@ def verify_storage(rows, by_uid, api, *, custody=False):
                 )
             else:
                 verify_pvc(value, api)
-    verify_mounts(rows)
+    verify_mounts(rows, media=media)
 
 
-def verify_mounts(rows):
+def verify_mounts(rows, *, media=None):
+    from helpers.bmc_media_storage import mount_owner
+
     claims = {v["metadata"]["name"] for v in rows["PersistentVolumeClaim"]}
+    by_uid = {v["metadata"]["uid"]: v for values in rows.values() for v in values}
     for kind in (
         "VirtualMachine",
         "VirtualMachineInstance",
@@ -753,10 +838,12 @@ def verify_mounts(rows):
             spec = value.get("spec", {})
             if kind in {"VirtualMachine", "Deployment", "ReplicaSet"}:
                 spec = spec.get("template", {}).get("spec", {})
-            verify_volumes(spec, claims)
+            uid = mount_owner(value, by_uid) if media else None
+            permitted = {name for name, vm_uid in (media or {}).items() if vm_uid == uid}
+            verify_volumes(spec, claims, media=permitted, media_claims=media or {})
 
 
-def verify_volumes(spec, claims):
+def verify_volumes(spec, claims, *, media=(), media_claims=()):
     allowed = {
         "emptyDir",
         "persistentVolumeClaim",
@@ -769,11 +856,17 @@ def verify_volumes(spec, claims):
     volumes = spec.get("volumes", [])
     require(isinstance(volumes, list) and len(volumes) <= 128)
     for volume in volumes:
+        if (volume.get("name") == "vmedia-cd" and set(volume) == {"name", "dataVolume"}
+                and volume["dataVolume"] in [{"name": name} for name in media]):
+            continue
         sources = set(volume) - {"name"}
         require(len(sources) == 1 and sources <= allowed, "managed_volume_unsupported")
         if "persistentVolumeClaim" in volume:
+            claim = volume["persistentVolumeClaim"].get("claimName")
+            require(claim not in media_claims or (claim in media and volume.get("name") == "vmedia-cd"),
+                    "bmc_media_mount_owner_changed")
             require(
-                volume["persistentVolumeClaim"].get("claimName") in claims,
+                claim in claims,
                 "managed_claim_missing",
             )
 
@@ -1085,6 +1178,9 @@ def validate_snapshot(root, state, request):
 
 def reconcile_stop(api, root):
     try:
+        from helpers.bmc_mutation_journal import assert_drained
+
+        assert_drained(api, root["metadata"]["namespace"])
         begin = getattr(api, "begin_inventory", None)
         if begin is not None:
             begin()

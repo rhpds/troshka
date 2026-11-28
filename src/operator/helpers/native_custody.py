@@ -327,6 +327,8 @@ def support_shape(value, root):
 
 
 def bmc_grant(value, ns):
+    from helpers.bmc import bmc_role_rules
+
     kind, name = value["kind"], value["metadata"]["name"]
     if kind == "Role":
         rules = [
@@ -351,7 +353,7 @@ def bmc_grant(value, ns):
                 "verbs": ["get", "list"],
             },
         ]
-        return value.get("rules") == rules
+        return value.get("rules") in (rules, bmc_role_rules(commands=True))
     if kind == "RoleBinding":
         return value.get("roleRef") == {
             "apiGroup": "rbac.authorization.k8s.io",
@@ -368,7 +370,7 @@ def support(value, by_uid):
     if len(roots) != 1:
         return None
     root = roots[0]
-    if (support_shape(value, root) or writer_secret(value, root, by_uid) or network_config(value, by_uid) or route_access(value, root, by_uid) or eip_service(value, root, by_uid) or showroom_service(value, root)) and matches(value, root):
+    if (support_shape(value, root) or bmc_media_support_shape(value, root, by_uid) or writer_secret(value, root, by_uid) or network_config(value, by_uid) or route_access(value, root, by_uid) or eip_service(value, root, by_uid) or showroom_service(value, root)) and matches(value, root):
         return {"custody": identity(value)}
     return None
 
@@ -579,7 +581,7 @@ def persistent_state(value, parent):
     return enabled and (meta["name"] == prefix or generated)
 
 
-def bmc_manifest(root, by_uid, canonical_systems=()):
+def bmc_manifest(root, by_uid, canonical_systems=(), command_identity=None):
     from helpers.bmc import build_bmc_deployment
 
     ns = root["metadata"]["namespace"]
@@ -612,7 +614,8 @@ def bmc_manifest(root, by_uid, canonical_systems=()):
         ),
         {},
     )
-    return build_bmc_deployment(ns.replace("troshka-", ""), ns, vms, nad, credentials)
+    return build_bmc_deployment(ns.replace("troshka-", ""), ns, vms, nad, credentials,
+                                command_identity=command_identity)
 
 
 def bmc_vms(nodes, by_uid):
@@ -661,7 +664,10 @@ def bmc_shape(value, root, by_uid):
         return False
     # A Deployment created before domain UUID discovery legitimately keeps the
     # canonical VM-name IDs. Never accept arbitrary aliases or remapped targets.
-    manifest = bmc_manifest(root, by_uid, _bmc_canonical_systems(containers[0]))
+    command_identity = _bmc_command_identity(containers[0], root, by_uid)
+    if command_identity is False:
+        return False
+    manifest = bmc_manifest(root, by_uid, _bmc_canonical_systems(containers[0]), command_identity)
     if manifest is None:
         return False
     manifest["spec"]["template"]["spec"]["containers"][0]["image"] = containers[0][
@@ -677,6 +683,60 @@ def bmc_shape(value, root, by_uid):
         )
         and manifest_matches(manifest["spec"]["template"]["spec"], actual)
     )
+
+
+def _bmc_command_identity(container, root, by_uid):
+    """Shape validation only; callers still require the sealed custody digest."""
+    env = {e.get("name"): e.get("value") for e in container.get("env", [])}
+    if "SUSHY_COMMANDS_ENABLED" not in env:
+        return None
+    uid = env.get("SUSHY_NAMESPACE_UID")
+    if env["SUSHY_COMMANDS_ENABLED"] != "true" or not isinstance(uid, str) or not 0 < len(uid) <= 256:
+        return False
+    identity = {"rootName": root["metadata"]["name"], "rootUid": root["metadata"]["uid"], "namespaceUid": uid}
+    if any(key.startswith("SUSHY_MEDIA_") for key in env):
+        media = _bmc_media_identity(root, by_uid)
+        if media is None:
+            return False
+        identity["media"] = media
+    return identity
+
+
+def _bmc_media_identity(root, by_uid):
+    from helpers.bmc_media_bootstrap import describe_support, name
+    from helpers.managed_power import ManagedPowerError
+
+    values = [v for v in by_uid.values() if v.get("kind") in {"Secret", "Service"}
+              and v.get("metadata", {}).get("name") == name(root)]
+    indexed = {v["kind"]: v for v in values}
+    if len(values) != 2 or set(indexed) != {"Secret", "Service"}:
+        return None
+    if evidence(root) is not None and not all(matches(value, root) for value in values):
+        return None
+    try:
+        return describe_support(root, indexed["Secret"], indexed["Service"])
+    except (ManagedPowerError, KeyError, TypeError, ValueError):
+        return None
+
+
+def bmc_media_support_shape(value, root, by_uid):
+    """Exact bootstrap companions, never a grant without a sealed receipt."""
+    from helpers.bmc_media_bootstrap import name
+
+    request = value.get("kind") == "ConfigMap"
+    if not request and (value.get("kind") not in {"Secret", "Service"} or value["metadata"].get("name") != name(root)):
+        return False
+    if _bmc_media_identity(root, by_uid) is None:
+        return False
+    deployments = [v for v in by_uid.values() if v.get("kind") == "Deployment"
+                   and v["metadata"].get("name") == "bmc-" + root["metadata"]["namespace"].removeprefix("troshka-")]
+    if len(deployments) != 1 or not matches(deployments[0], root) or not bmc_shape(deployments[0], root, by_uid):
+        return False
+    if request:
+        from helpers.bmc_custody_requests import shape
+
+        return shape(value, root, by_uid, deployments[0])
+    return True
 
 
 def verify_ceph(root, rows, by_uid):

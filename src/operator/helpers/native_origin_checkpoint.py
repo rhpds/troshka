@@ -113,6 +113,23 @@ def remove(kind, namespace, name, reason):
     if target is None:
         return _absent(api, root, kind, namespace, name)
     producer = power._producer_body.get() or root
+    live = authorize_remove(api, root, namespace, target, reason, producer)
+    api.request("DELETE", kind, namespace, name, {"apiVersion": "v1", "kind": "DeleteOptions",
+                "preconditions": {k: live["metadata"][k] for k in ("uid", "resourceVersion")}})
+    # A 409 or a still-terminating original must never authorize replacement.
+    require(api.find(kind, namespace, name) is None, "origin_removal_not_observed")
+    if kind == "DataVolume":
+        require(api.find("PersistentVolumeClaim", namespace, name) is None, "origin_claim_removal_not_observed")
+    return True
+
+
+def authorize_remove(api, root, namespace, target, reason, producer=None):
+    """Validate the signed checkpoint without dispatching the destructive call."""
+    from helpers.native_origin_drain import assert_open
+
+    root = assert_open(api, root, namespace)
+    kind, name = target["kind"], target["metadata"]["name"]
+    producer = producer or root
     producer = api.get(producer["kind"], namespace, producer["metadata"]["name"])
     request = build_request(api, root, namespace, target, reason, producer)
     annotations = root["metadata"].get("annotations", {})
@@ -133,13 +150,7 @@ def remove(kind, namespace, name, reason):
     live = api.get(kind, namespace, name)
     require(object_identity(current, live) == request["target"])
     assert_open(api, current, namespace)
-    api.request("DELETE", kind, namespace, name, {"apiVersion": "v1", "kind": "DeleteOptions",
-                "preconditions": {k: live["metadata"][k] for k in ("uid", "resourceVersion")}})
-    # A 409 or a still-terminating original must never authorize replacement.
-    require(api.find(kind, namespace, name) is None, "origin_removal_not_observed")
-    if kind == "DataVolume":
-        require(api.find("PersistentVolumeClaim", namespace, name) is None, "origin_claim_removal_not_observed")
-    return True
+    return live
 
 
 def _absent(api, root, kind, namespace, name):

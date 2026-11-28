@@ -588,7 +588,8 @@ def test_vm_persistent_state_is_retained_only_for_persistent_firmware():
 
 
 @pytest.mark.parametrize("later_domain_uuid", ["", "281c12f9-32cb-4f37-a053-db2411e8c522"])
-def test_bmc_drains_before_vm_power_and_rejects_sidecar(later_domain_uuid):
+@pytest.mark.parametrize("commands", [False, True])
+def test_bmc_drains_before_vm_power_and_rejects_sidecar(later_domain_uuid, commands):
     root = resource("TroshkaProject", "project", spec={"topology": {"nodes": []}})
     vm = resource(
         "TroshkaVM",
@@ -609,6 +610,7 @@ def test_bmc_drains_before_vm_power_and_rejects_sidecar(later_domain_uuid):
         [{"vmId": "12345678", "bmcIp": "10.0.0.5", "domainUuid": ""}],
         "bmc-nad",
         {},
+        command_identity={"rootName": "project", "rootUid": "project-uid", "namespaceUid": "ns-uid"} if commands else None,
     )
     deployment["metadata"].update(uid="bmc-uid", generation=1, resourceVersion="1")
     deployment["status"] = {"observedGeneration": 1}
@@ -618,6 +620,12 @@ def test_bmc_drains_before_vm_power_and_rejects_sidecar(later_domain_uuid):
     attest(root, [vm, network, deployment])
     by_uid = {v["metadata"]["uid"]: v for v in [root, vm, network, deployment, rs, pod]}
     assert custody.bmc_shape(deployment, root, by_uid)
+    if commands:
+        changed = deepcopy(deployment)
+        env = next(e for e in changed["spec"]["template"]["spec"]["containers"][0]["env"]
+                   if e["name"] == "SUSHY_ROOT_UID")
+        env["value"] = "replacement-root"
+        assert not custody.bmc_shape(changed, root, by_uid)
     power.verify_chain(deployment, root, by_uid)
     for field in ("SUSHY_VM_MAP", "SUSHY_SYSTEM_IPS"):
         changed = deepcopy(deployment)

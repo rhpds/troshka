@@ -385,7 +385,10 @@ def test_preflight_migration_graph_and_upgrade(isolated_quota_database):
 
     config = Config("alembic.ini")
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["28bc37e61a90"]
+    assert len(scripts.get_heads()) == 1
+    assert "28bc37e61a90" in {
+        revision.revision for revision in scripts.walk_revisions()
+    }
     assert scripts.get_revision("28bc37e61a90").down_revision == "f17ae65bd394"
     engine = isolated_quota_database.kw["bind"]
     if engine.dialect.name != "postgresql":

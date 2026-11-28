@@ -312,7 +312,7 @@ python3 scripts/deploy_release.py pin-application --kubeconfig "$KC" --tag "$REL
 if [ "$SKIP_OPERATORS" = false ] && [ "$SKIP_PROJECT_PODS" = false ] && [ "${#CLUSTER_ROLES[@]}" -gt 0 ]; then
   for kc in "${OPERATOR_KUBECONFIGS[@]}"; do
     python3 scripts/deploy_release.py cluster --kubeconfig "$kc" --state "$STATE/digests.json" \
-      --roles "$(join_roles "${CLUSTER_ROLES[@]}")"
+      --image-tag "$RELEASE_TAG" --roles "$(join_roles "${CLUSTER_ROLES[@]}")"
   done
 fi
 

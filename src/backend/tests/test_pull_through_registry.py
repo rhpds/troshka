@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.auth import create_jwt, hash_password
@@ -26,6 +27,16 @@ TOKEN = create_jwt(user_id=_user.id, email=_user.email, role=_user.role)
 _db.close()
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.fixture(autouse=True)
+def registry_available(monkeypatch):
+    # Endpoint persistence tests must not contact example.com. Authentication
+    # failure handling is exercised by the registry validation tests.
+    monkeypatch.setattr(
+        "app.services.ocp.pull_through_registry.probe_pull_through_registry",
+        lambda *args, **kwargs: None,
+    )
 
 
 def test_get_includes_pull_through_fields():

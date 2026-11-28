@@ -10,6 +10,7 @@ Dates below are UTC tag-creation dates (commit dates for lightweight tags). Tags
 
 | Tag | Date (UTC) | Source commit |
 | --- | --- | --- |
+| v2026.11.28-bmc-custody-r1 | 2026-11-28 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.28-bmc-custody-r1) |
 | v2026.11.27-collector-maintenance-r11 | 2026-11-27 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.27-collector-maintenance-r11) |
 | v2026.11.27-collector-maintenance-r12 | 2026-11-27 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.27-collector-maintenance-r12) |
 | v2026.11.27-collector-maintenance-r13 | 2026-11-27 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.27-collector-maintenance-r13) |

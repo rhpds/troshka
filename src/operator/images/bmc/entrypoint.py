@@ -265,7 +265,11 @@ def _get_manager_or_vmedia(handler, path):
 def _get_vmedia_download(handler, path):
     """Handle GET /vmedia/download/{identity} — stream ISO from source URL."""
     identity = path.split(_VMEDIA_DOWNLOAD_PREFIX)[1]
-    state = driver.get_vmedia_state(identity)
+    try:
+        state = driver.get_vmedia_state(identity, download=True)
+    except Exception:
+        _send_json(handler, {"error": {"code": _ERR_GENERAL, "message": "Media source unavailable"}}, 502)
+        return
     url = state.get("url", "") if state else ""
     if not url:
         _send_json(handler, _NOT_FOUND_BODY, 404)
@@ -298,8 +302,13 @@ def _post_system_reset(handler, path):
     length = int(handler.headers.get("Content-Length", 0))
     body = json.loads(handler.rfile.read(length)) if length else {}
     reset_type = body.get("ResetType", "On")
-    driver.set_power_state(identity, reset_type)
-    driver.revert_boot_once(identity)
+    try:
+        driver.set_power_state(identity, reset_type)
+        driver.revert_boot_once(identity)
+    except Exception:
+        _send_json(handler, {"error": {"code": _ERR_GENERAL,
+                                      "message": "Power command did not complete"}}, 502)
+        return
     handler.send_response(204)
     handler.end_headers()
 
@@ -318,7 +327,9 @@ def _post_vmedia_action(handler, path):
         try:
             driver.eject_image(identity)
         except Exception:
-            pass
+            _send_json(handler, {"error": {"code": _ERR_GENERAL,
+                                          "message": "Virtual media eject did not complete"}}, 502)
+            return True
         handler.send_response(204)
         handler.end_headers()
         return True
@@ -397,7 +408,12 @@ def _head_upstream_url(handler, url):
 
 def _head_vmedia_download(handler, identity):
     """Handle HEAD /vmedia/download/<identity>."""
-    state = driver.get_vmedia_state(identity)
+    try:
+        state = driver.get_vmedia_state(identity, download=True)
+    except Exception:
+        handler.send_response(502)
+        handler.end_headers()
+        return
     url = state.get("url", "") if state else ""
     if not url:
         handler.send_response(404)
@@ -467,7 +483,12 @@ class RedfishHandler(BaseHTTPRequestHandler):
             target = boot.get("BootSourceOverrideTarget")
             if target:
                 boot_enabled = boot.get("BootSourceOverrideEnabled", "Continuous")
-                driver.set_boot_device(identity, target, boot_enabled=boot_enabled)
+                try:
+                    driver.set_boot_device(identity, target, boot_enabled=boot_enabled)
+                except Exception:
+                    _send_json(self, {"error": {"code": _ERR_GENERAL,
+                                               "message": "Boot command did not complete"}}, 502)
+                    return
             self.send_response(204)
             self.end_headers()
             return

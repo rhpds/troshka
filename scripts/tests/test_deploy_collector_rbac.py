@@ -61,6 +61,37 @@ def objects():
     }
 
 
+def test_authority_reader_is_pinned_and_get_only(domain, monkeypatch):
+    domain["backend"]["bmc_authorities"] = [{"cluster_key": "cluster-uid", "namespace": "operators", "namespace_uid": "authority-uid"}]
+    values = objects()
+    values["namespace", "operators"] = {"metadata": {"uid": "authority-uid"}}
+    monkeypatch.setattr(collector, "read", lambda kc, *args: values[args])
+    owners = collector.validate_domain(domain)
+    rendered = collector.render(domain, owners)["items"]
+    role = next(r for r in rendered if r["kind"] == "Role" and r["metadata"]["name"] == "troshka-bmc-authority-reader")
+    assert role["metadata"]["namespace"] == "operators"
+    assert role["rules"] == [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["get"]}]
+    binding = next(r for r in rendered if r["kind"] == "RoleBinding" and r["metadata"]["name"] == role["metadata"]["name"])
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "troshka-storage-collector", "namespace": "troshka"}]
+    inventory = next(r for r in rendered if r["kind"] == "ClusterRole")
+    assert "operators" in inventory["rules"][0]["resourceNames"]
+
+
+@pytest.mark.parametrize("change", ["cluster", "namespace_uid", "deleting", "project_namespace"])
+def test_authority_reader_rejects_changed_or_workload_scope(domain, monkeypatch, change):
+    profile = {"cluster_key": "cluster-uid", "namespace": "operators", "namespace_uid": "authority-uid"}
+    domain["backend"]["bmc_authorities"] = [profile]
+    values = objects()
+    values["namespace", "operators"] = {"metadata": {"uid": "authority-uid"}}
+    if change == "cluster": profile["cluster_key"] = "other"
+    elif change == "namespace_uid": profile["namespace_uid"] = "other"
+    elif change == "deleting": values["namespace", "operators"]["metadata"]["deletionTimestamp"] = "now"
+    else: profile.update(namespace="project-a", namespace_uid="ns-uid")
+    monkeypatch.setattr(collector, "read", lambda kc, *args: values[args])
+    with pytest.raises(ValueError, match="authority"):
+        collector.validate_domain(domain)
+
+
 def test_scope_and_project_ownership(monkeypatch, domain):
     live = objects()
     monkeypatch.setattr(collector, "read", lambda kc, *args: live[args])

@@ -186,6 +186,7 @@ def _identities(domain_id, project_id):
 
 def _cleanup_due(project_id):
     from app.core.database import SessionLocal
+    from app.services.native_map_retirement import pending_retirements
     from app.services.native_project_namespace_cleanup import pending
     from app.services.quota_cleanup import native_intent
 
@@ -193,8 +194,10 @@ def _cleanup_due(project_id):
         return False
     with SessionLocal() as db:
         intent = native_intent(db, project_id)
-        return pending(db, project_id) or (
-            intent is not None and intent.phase not in {"settled", "finalized"}
+        return (
+            pending(db, project_id)
+            or (intent is not None and intent.phase not in {"settled", "finalized"})
+            or bool(pending_retirements(db, project_id))
         )
 
 
@@ -283,10 +286,14 @@ def _invoke_runtime(domain_id, project_id, readiness, *, observation_only=False)
 
 
 def _retire_released_project(domain_id, project_id):
-    from app.services.native_map_retirement import reconcile_configured
-    from app.services.native_project_namespace_cleanup import states_for_project
+    from app.core.database import SessionLocal
+    from app.services.native_map_retirement import (
+        pending_retirements,
+        reconcile_configured,
+    )
 
-    pending = [w for w in states_for_project(project_id) if w.phase == "orphan_reclaim"]
+    with SessionLocal() as db:
+        pending = pending_retirements(db, project_id)
     if not pending:
         return None
     if len(pending) != 1 or str(pending[0].authority.domain_id) != str(domain_id):
@@ -362,7 +369,7 @@ def dispatch_candidates(db):
     cleanup = {
         str(v.root.project_id)
         for v in cleanup_storage_scopes(db)
-        if v.phase not in {"settled", "finalized"}
+        if root_key(v.root) not in retired
     }
     domains = (
         db.query(NativeCollectionDomain)
