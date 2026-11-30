@@ -376,6 +376,16 @@ def _publish_marker(db, api, work, namespace, operator_namespace):
     _evidence(db, current, "fence:" + digest(marker)[:32], marker)
     work = _save(db, current, marker=marker)
     db.commit()
+    api = api.new_observation()
+    namespace = _namespace(api, work.authority)
+    origin.require(
+        namespace is not None and not namespace["metadata"].get("deletionTimestamp"),
+        "Namespace unavailable before cleanup fence publication",
+    )
+    pins, identity = api.operator_profile(
+        operator_namespace, work.authority.cluster_uid
+    )
+    origin.require(_marker(work, pins, identity) == marker, "Cleanup operator changed")
     annotations = dict(namespace["metadata"].get("annotations", {}))
     existing = annotations.get(ANNOTATION)
     origin.require(
@@ -654,20 +664,25 @@ def _remove_vms(db, api, work):
         last_error="Waiting for normal VM deletion and VM/VMI absence",
     )
     db.commit()
+    api = _drain_observation(api, work)
     _delete_targets(api, work, targets)
     empty = not api.rows("VirtualMachine", work.authority.namespace)
     empty &= not api.rows("VirtualMachineInstance", work.authority.namespace)
     return work, empty
 
 
-def _remove_own_crs(db, api, work):
-    """Finish only our finalizers before namespace GC removes their RBAC."""
-    api = _drain_observation(api, work)
+def _require_vm_absence(api, work):
     origin.require(
         not api.rows("VirtualMachine", work.authority.namespace)
         and not api.rows("VirtualMachineInstance", work.authority.namespace),
         "Project VM/VMI remains",
     )
+
+
+def _remove_own_crs(db, api, work):
+    """Finish only our finalizers before namespace GC removes their RBAC."""
+    api = _drain_observation(api, work)
+    _require_vm_absence(api, work)
     targets = _targets(api, work, OWN_KINDS)
     previous = {(t.kind, t.name): t.uid for t in work.cr_targets}
     origin.require(
@@ -701,6 +716,8 @@ def _remove_own_crs(db, api, work):
         last_error="Waiting for Troshka CR external duties and finalizers",
     )
     db.commit()
+    api = _drain_observation(api, work)
+    _require_vm_absence(api, work)
     _delete_targets(api, work, targets, orphan=True)
     return work, _own_cr_completion(db, api, work) is not None
 
@@ -828,6 +845,11 @@ def _delete_namespace(db, api, work):
         last_error="Waiting for namespace termination",
     )
     db.commit()
+    api = _drain_observation(api, work)
+    _require_vm_absence(api, work)
+    origin.require(
+        _own_cr_completion(db, api, work) is not None, "Project own finalizer remains"
+    )
     api.delete_namespace(work.authority.namespace, work.authority.namespace_uid, rv)
     # Cleanup scopes become visible here; start priority collection during NS GC.
     request_settlement_collection(work)
@@ -850,6 +872,9 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
         "finalized",
     }:
         return work
+    # Local authority validation can outlast a remote observation budget. Start
+    # the bounded provider phase only after its database transaction has ended.
+    api = api.new_observation()
     namespace = _namespace(api, work.authority)
     if namespace is None:
         origin.require(

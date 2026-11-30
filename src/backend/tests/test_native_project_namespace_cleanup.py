@@ -219,6 +219,60 @@ def namespace_adapter(q, monkeypatch):
 
 
 @pytest.mark.parametrize("changed_ack", [False, True])
+def test_database_validation_does_not_consume_remote_phase_budget(
+    namespace_case, monkeypatch, changed_ack
+):
+    q = namespace_case
+    q.request()
+    expired = [False]
+    locked = cleanup._locked
+
+    def slow_locked(*args, **kwargs):
+        result = locked(*args, **kwargs)
+        expired[0] = True
+        return result
+
+    def fresh():
+        if changed_ack and expired[0]:
+            q.values["Namespace", q.namespace]["metadata"].get("annotations", {}).pop(
+                ACK, None
+            )
+        expired[0] = False
+        return q.api
+
+    def bounded(method):
+        def call(*args, **kwargs):
+            if expired[0]:
+                raise AccountingUnavailable("Native origin inventory budget exceeded")
+            return method(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(cleanup, "_locked", slow_locked)
+    monkeypatch.setattr(q.api, "new_observation", fresh)
+    for name in (
+        "get",
+        "rows",
+        "operator_profile",
+        "patch_namespace",
+        "delete",
+        "delete_namespace",
+    ):
+        monkeypatch.setattr(q.api, name, bounded(getattr(q.api, name)))
+    q.advance()  # Publication must get a fresh budget after persisting the marker.
+    if changed_ack:
+        assert q.advance().phase == "fencing"
+        assert not q.calls
+    else:
+        for _ in range(6):
+            work = q.advance()
+            if work.phase == "namespace_absent":
+                break
+        assert work.phase == "namespace_absent"
+        assert ("Namespace", q.namespace, False) in q.calls
+
+
+@pytest.mark.parametrize("changed_ack", [False, True])
 def test_namespace_delete_has_independent_budget_and_rechecks_fence(
     namespace_case, monkeypatch, changed_ack
 ):

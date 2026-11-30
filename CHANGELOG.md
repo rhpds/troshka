@@ -18,6 +18,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   when the protected target and enrollment still match. In-flight custody
   publication keeps its exact configuration check; invalid retained cleanup
   authority returns an accounting denial instead of an internal server error.
+  Slow local authority validation no longer exhausts the next remote cleanup
+  phase's time budget; fresh observations recheck cleanup acknowledgements and
+  resource identities before publishing markers or deleting resources.
 
 - BMC recovery clears interrupted registry releases only for fully completed
   command records, including during cancellation and with new commands disabled.
