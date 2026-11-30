@@ -27,6 +27,13 @@ class NamespaceClient(InventoryClient):
     def rows(self, kind, namespace):
         return inventory_rows(self, namespace, [self.resource(kind)])
 
+    def nodes(self):
+        return inventory_rows(
+            self,
+            None,
+            [dict(path="/api/v1", resource="nodes", kind="Node", version="v1")],
+        )
+
     def get(self, kind, namespace, name):
         resource = self.resource(kind)
         scope = "/namespaces/" + quote(namespace, safe="") if namespace else ""

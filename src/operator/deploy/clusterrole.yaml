@@ -46,6 +46,10 @@ rules:
   - apiGroups: [""]
     resources: ["nodes", "persistentvolumes"]
     verbs: ["get", "list"]
+  # Direct kubelet read-only pod inventory. Never grant nodes/proxy (allows exec).
+  - apiGroups: [""]
+    resources: ["nodes/pods"]
+    verbs: ["get"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["volumeattachments"]
     verbs: ["get", "list", "delete"]

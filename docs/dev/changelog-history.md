@@ -10,6 +10,7 @@ Dates below are UTC tag-creation dates (commit dates for lightweight tags). Tags
 
 | Tag | Date (UTC) | Source commit |
 | --- | --- | --- |
+| v2026.11.30-operator-recovery-r1 | 2026-11-30 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.30-operator-recovery-r1) |
 | v2026.11.30-cleanup-budget-r2 | 2026-11-30 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.30-cleanup-budget-r2) |
 | v2026.11.30-cleanup-budget-r1 | 2026-11-30 | [e1652d7b](https://github.com/rhpds/troshka/commit/e1652d7b330a9e6fd06a513052144f163640e1fa) |
 | v2026.11.30-custody-runtime-r1 | 2026-11-30 | [3f4fc196](https://github.com/rhpds/troshka/commit/3f4fc1962c889ca639d6a03c488f5ba84d9645df) |

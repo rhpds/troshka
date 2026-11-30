@@ -1326,6 +1326,142 @@ def test_interrupted_operator_history_remains_storage_debt(namespace_case):
         )
 
 
+def _termination_case(q):
+    root = q.api.rows("TroshkaProject", q.namespace)[0]
+    live = q.values["TroshkaProject", root["metadata"]["name"]]
+    old = dict(
+        operator=dict(
+            namespace="operators",
+            name="old",
+            uid="old-pod",
+            containerId="old-container",
+            incarnation="old-process",
+        ),
+        executionId="old-execution",
+        state="active",
+    )
+    live["status"] = dict(originExecutions={"old-process": old})
+    q.request()
+    q.advance()
+    with pytest.raises(AccountingUnavailable):
+        q.advance()
+    with q.sessions() as db:
+        work = cleanup.states(db, q.project_id)[0]
+    node = dict(
+        metadata=dict(name="node", uid="node-uid"),
+        status=dict(
+            nodeInfo=dict(bootID="boot"), conditions=[dict(type="Ready", status="True")]
+        ),
+    )
+    q.api.nodes = lambda: [deepcopy(node)]
+    proof = dict(
+        version="operator-execution-termination-v1",
+        cleanupId=str(work.id),
+        projectId=q.project_id,
+        clusterUid=work.authority.cluster_uid,
+        namespaceUid=work.authority.namespace_uid,
+        rootUid=root["metadata"]["uid"],
+        markerDigest=digest(work.marker),
+        execution=old,
+        observer={**work.marker["operator"], "incarnation": "process"},
+        qualification=work.marker["qualification"],
+        observedAt=work.prepared_at.isoformat(),
+        method="runtime-pod-absent",
+        nodes=[
+            dict(name="node", uid="node-uid", bootID="boot", runtimeDigest="a" * 64)
+        ],
+    )
+    live["status"]["originExecutionTerminations"] = {"old-process": proof}
+    live["status"]["originExecutions"]["old-process"] = {
+        **old,
+        "state": "complete",
+        "outcome": "verified_terminated",
+        "terminationEvidenceDigest": digest(proof),
+    }
+    return live, proof, node
+
+
+def test_verified_operator_termination_resumes_existing_cleanup(namespace_case):
+    q = namespace_case
+    _termination_case(q)
+    work = q.advance()
+    assert work.phase != "fencing"
+    assert not work.liabilities.unresolved
+    with q.sessions() as db:
+        receipts = db.query(cleanup.Evidence).filter_by(cleanup_id=str(work.id)).all()
+        assert any(
+            r.phase.startswith("operator_execution_resolved:")
+            and r.digest == digest(r.payload)
+            for r in receipts
+        )
+
+
+def test_retained_termination_survives_observer_replacement(
+    namespace_case, monkeypatch
+):
+    from app.services import native_operator_termination as termination
+
+    q = namespace_case
+    root, proof, _ = _termination_case(q)
+    work = q.advance()
+    monkeypatch.setattr(
+        q.api,
+        "nodes",
+        lambda: pytest.fail("retained evidence needs no new runtime observation"),
+    )
+    current = root["status"]["originExecutions"]["old-process"]
+    with q.sessions() as db:
+        termination._validate(
+            db, q.api, work, root, "old-process", current, proof, {}, {}
+        )
+        evidence = (
+            db.query(cleanup.Evidence)
+            .filter_by(cleanup_id=str(work.id), phase=termination._receipt_phase(proof))
+            .one()
+        )
+        evidence.digest = "b" * 64
+        with db.no_autoflush, pytest.raises(
+            AccountingUnavailable, match="receipt changed"
+        ):
+            termination._validate(
+                db, q.api, work, root, "old-process", current, proof, {}, {}
+            )
+        with pytest.raises(ValueError, match="immutable"):
+            db.flush()
+        db.rollback()
+
+
+@pytest.mark.parametrize(
+    "change", ["marker", "execution", "observer", "node", "live-pod", "proof-digest"]
+)
+def test_changed_operator_termination_proof_keeps_cleanup_held(namespace_case, change):
+    q = namespace_case
+    root, proof, node = _termination_case(q)
+    if change == "marker":
+        proof["markerDigest"] = "b" * 64
+    if change == "execution":
+        proof["execution"]["executionId"] = "replacement"
+    if change == "observer":
+        proof["observer"]["uid"] = "replacement"
+    if change == "node":
+        node["metadata"]["uid"] = "replacement"
+    if change == "live-pod":
+        q.values["Pod", "old"] = dict(metadata=dict(uid="old-pod"))
+    if change != "proof-digest":
+        root["status"]["originExecutions"]["old-process"][
+            "terminationEvidenceDigest"
+        ] = digest(proof)
+    else:
+        root["status"]["originExecutions"]["old-process"][
+            "terminationEvidenceDigest"
+        ] = ("b" * 64)
+    with pytest.raises(AccountingUnavailable):
+        q.advance()
+    assert not q.calls
+    with q.sessions() as db:
+        assert cleanup.states(db, q.project_id)[0].liabilities.unresolved
+
+
 def test_verified_whole_project_snapshot_retirement_keeps_ordinary_rules(snapshot_case):
     from datetime import UTC, datetime
     from uuid import uuid4

@@ -21,6 +21,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   Slow local authority validation no longer exhausts the next remote cleanup
   phase's time budget; fresh observations recheck cleanup acknowledgements and
   resource identities before publishing markers or deleting resources.
+  Interrupted operator executions now recover automatically after verified
+  container termination or complete node-runtime observations. Cleanup retains
+  the evidence before releasing the matching hold; live or uncertain executions
+  remain protected across operator replacements.
 
 - BMC recovery clears interrupted registry releases only for fully completed
   command records, including during cancellation and with new commands disabled.

@@ -421,7 +421,8 @@ class PowerClient:
         require(not finalize or (method == "PUT" and kind == "Namespace" and namespace is None
                                  and bool(name) and not status), "namespace_finalize_scope_invalid")
         require(kind not in SNAPSHOT_READ_KINDS or method == "GET", "snapshot_controller_resource_read_only")
-        version, plural = (KINDS | CLEANUP_KINDS | SNAPSHOT_READ_KINDS)[kind]
+        require(kind != "Node" or (method == "GET" and namespace is None), "node_inventory_read_only")
+        version, plural = (KINDS | CLEANUP_KINDS | SNAPSHOT_READ_KINDS | {"Node": ("v1", "nodes")})[kind]
         prefix = "/api/" if version == "v1" else "/apis/"
         path = prefix + version
         if namespace is not None:
@@ -518,6 +519,13 @@ class PowerClient:
 
     def find(self, kind, namespace, name):
         return self.request("GET", kind, namespace, name, allow_absent=True)
+
+    def nodes(self):
+        value = self.request("GET", "Node", None)
+        rows = value.get("items")
+        require(isinstance(rows, list) and 0 < len(rows) <= 1000
+                and not value.get("metadata", {}).get("continue"), "operator_runtime_nodes_incomplete")
+        return rows
 
     def rows(self, kind, namespace):
         cluster_scoped = kind in {"Namespace", "PersistentVolume"} or kind in SNAPSHOT_READ_KINDS

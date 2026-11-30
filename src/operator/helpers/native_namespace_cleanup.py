@@ -53,6 +53,7 @@ async def acknowledge(api, namespace):
 
         assert_drained(api, namespace)
         identity = operator_identity(api)
+        await _recover_executions(api, namespace, marker, identity, key)
         qualify(api, marker.get("qualification"), identity)
         power.require({k: v for k, v in identity.items() if k != "incarnation"} == marker.get("operator"),
                       "namespace_cleanup_operator_changed")
@@ -70,6 +71,21 @@ async def acknowledge(api, namespace):
             return
         annotations[ACK] = encoded
         api.patch(value, [{"op": "add", "path": "/metadata/annotations", "value": annotations}])
+
+
+async def _recover_executions(api, namespace, marker, identity, key):
+    from helpers.native_operator_termination import recover
+    from helpers.native_origin_drain import _unfinished_children
+
+    task = asyncio.create_task(asyncio.to_thread(recover, api, namespace, marker, identity))
+    children = _unfinished_children.setdefault(key, [])
+    children.append(task)
+    try:
+        await asyncio.shield(task)
+    finally:
+        # Cancellation does not stop a thread: retain its ownership until it exits.
+        if task.done():
+            children.remove(task)
 
 
 def finish_external(api, namespace, kind):

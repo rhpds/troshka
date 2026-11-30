@@ -918,6 +918,10 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
     pins, identity = api.operator_profile(
         operator_namespace, work.authority.cluster_uid
     )
+    from app.services.native_operator_termination import recover
+
+    work = recover(db, api, work, pins, identity)
+    api = api.new_observation()
     if _marker(work, pins, identity) != work.marker:
         return _publish_marker(db, api, work, namespace, operator_namespace)
     if not _acknowledged(api, work, namespace):
