@@ -139,3 +139,43 @@ def test_cancelled_recovery_thread_remains_tracked(monkeypatch):
         release.set()
         await child
     asyncio.run(run())
+
+
+def test_backend_can_request_exact_stale_receipt_refresh_from_same_observer():
+    from helpers.native_namespace_cleanup import ANNOTATION
+    api, marker, old, nodes = setup_case()
+    termination.recover(api, "ns", marker, OPERATOR, reader=runtime_absent)
+    original = deepcopy(api.values["TroshkaProject", "project"]["status"]["originExecutionTerminations"]["old-process"])
+    nodes[0]["status"]["nodeInfo"]["bootID"] = "rebooted"
+    api.values["Namespace", "ns"]["metadata"]["annotations"][ANNOTATION + "-termination-retry"] = power.digest(original)
+    termination.recover(api, "ns", marker, OPERATOR, reader=runtime_absent)
+    proof = api.values["TroshkaProject", "project"]["status"]["originExecutionTerminations"]["old-process"]
+    assert proof["execution"] == old
+    assert proof["nodes"][0]["bootID"] == "rebooted"
+    termination.recover(api, "ns", marker, OPERATOR, reader=lambda _: pytest.fail("old request must not refresh a new receipt"))
+
+
+def test_ack_preserves_adopted_receipt_after_container_status_is_discarded(monkeypatch):
+    import json
+    from helpers import native_namespace_cleanup as cleanup
+    from helpers import native_origin_drain as drain
+
+    api, marker, _, _ = setup_case()
+    api.values["Pod", "old-operator"] = {
+        "metadata": {"uid": "old-pod"},
+        "status": {"containerStatuses": [{"name": "operator", "lastState": {
+            "terminated": {"containerID": "old-container", "finishedAt": "2026-11-30T10:00:00Z"}}}]}}
+    termination.recover(api, "ns", marker, OPERATOR)
+    proof = deepcopy(api.values["TroshkaProject", "project"]["status"]["originExecutionTerminations"]["old-process"])
+    annotations = api.values["Namespace", "ns"]["metadata"]["annotations"]
+    annotations[cleanup.ANNOTATION + "-termination-retained"] = json.dumps({"old-process": power.digest(proof)})
+    api.values["Pod", "old-operator"]["status"]["containerStatuses"][0]["lastState"] = {}
+    successor = {**OPERATOR, "incarnation": "third-process"}
+    monkeypatch.setattr(drain, "operator_identity", lambda _: successor)
+    monkeypatch.setattr(power, "_locks", {})
+    monkeypatch.setattr(drain, "_unfinished_children", {})
+    asyncio.run(cleanup.acknowledge(api, "ns"))
+    retained = api.values["TroshkaProject", "project"]["status"]["originExecutionTerminations"]["old-process"]
+    assert retained == proof
+    ack = json.loads(api.values["Namespace", "ns"]["metadata"]["annotations"][cleanup.ACK])
+    assert ack["operator"] == successor

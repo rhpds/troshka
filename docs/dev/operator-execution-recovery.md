@@ -20,8 +20,13 @@ for this request. Kubelets must support fine-grained authorization for
 
 The backend validates the observer, cleanup fence, exact execution history, and
 live identities before retaining immutable receipt evidence and releasing only
-the matching interrupted-execution liability. A second operator replacement
-refreshes unadopted receipts. Normal namespace deletion and storage-settlement
+the matching interrupted-execution liability. Rejected unretained receipts are
+refreshed by exact digest, including when nodes change between observation and
+retention. The backend acknowledges retained execution evidence to the operator;
+later restarts preserve that proof even after old container status disappears.
+If acknowledgement was interrupted and an intermediate observer refreshed the
+receipt, the original immutable evidence remains authority for the exact same
+execution and cleanup scope. Normal namespace deletion and storage-settlement
 checks then continue; recovery does not remove finalizers or bypass storage proof.
 
 Deploy the backend and operator images plus operator RBAC with `deploy-full.sh`.

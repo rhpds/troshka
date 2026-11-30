@@ -1381,12 +1381,27 @@ def _termination_case(q):
     return live, proof, node
 
 
-def test_verified_operator_termination_resumes_existing_cleanup(namespace_case):
+def test_verified_operator_termination_resumes_existing_cleanup(
+    namespace_case, monkeypatch
+):
     q = namespace_case
-    _termination_case(q)
+    _, proof, _ = _termination_case(q)
+    published = []
+    original = q.api.patch_namespace
+
+    def capture(namespace, uid, rv, annotations):
+        published.append(deepcopy(annotations))
+        return original(namespace, uid, rv, annotations)
+
+    monkeypatch.setattr(q.api, "patch_namespace", capture)
     work = q.advance()
     assert work.phase != "fencing"
     assert not work.liabilities.unresolved
+    assert any(
+        json.loads(a.get(cleanup.ANNOTATION + "-termination-retained", "{}"))
+        == {"old-process": digest(proof)}
+        for a in published
+    )
     with q.sessions() as db:
         receipts = db.query(cleanup.Evidence).filter_by(cleanup_id=str(work.id)).all()
         assert any(
@@ -1429,6 +1444,53 @@ def test_retained_termination_survives_observer_replacement(
         with pytest.raises(ValueError, match="immutable"):
             db.flush()
         db.rollback()
+
+
+def test_stale_unretained_termination_requests_exact_receipt_refresh(namespace_case):
+    q = namespace_case
+    _, proof, node = _termination_case(q)
+    node["status"]["nodeInfo"]["bootID"] = "rebooted"
+    with pytest.raises(AccountingUnavailable, match="node evidence changed"):
+        q.advance()
+    annotations = q.values["Namespace", q.namespace]["metadata"]["annotations"]
+    assert annotations[cleanup.ANNOTATION + "-termination-retry"] == digest(proof)
+
+
+def test_retention_ack_retries_after_commit_and_transport_failure(
+    namespace_case, monkeypatch
+):
+    q = namespace_case
+    root, proof, _ = _termination_case(q)
+    original = q.api.patch_namespace
+
+    def unavailable(namespace, uid, rv, annotations):
+        assert cleanup.ANNOTATION + "-termination-retained" in annotations
+        raise TimeoutError("ack transport interrupted")
+
+    monkeypatch.setattr(q.api, "patch_namespace", unavailable)
+    with pytest.raises(TimeoutError):
+        q.advance()
+    with q.sessions() as db:
+        work = cleanup.states(db, q.project_id)[0]
+        assert not work.liabilities.unresolved
+        assert any(
+            r.phase.startswith("operator_execution_resolved:")
+            for r in db.query(cleanup.Evidence).filter_by(cleanup_id=str(work.id))
+        )
+    monkeypatch.setattr(q.api, "patch_namespace", original)
+    # An intermediate observer refreshed the unacknowledged proof, then also
+    # disappeared. The original immutable execution evidence remains sufficient.
+    refreshed = deepcopy(proof)
+    refreshed["observer"]["uid"] = "intermediate-observer-now-gone"
+    refreshed["nodes"][0]["bootID"] = "intermediate-boot"
+    root["status"]["originExecutionTerminations"]["old-process"] = refreshed
+    root["status"]["originExecutions"]["old-process"][
+        "terminationEvidenceDigest"
+    ] = digest(refreshed)
+    monkeypatch.setattr(
+        q.api, "nodes", lambda: pytest.fail("termination already durably established")
+    )
+    assert q.advance().phase != "fencing"
 
 
 @pytest.mark.parametrize(

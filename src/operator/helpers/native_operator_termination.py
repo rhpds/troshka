@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 
 from helpers import managed_power as power
 
@@ -130,7 +131,7 @@ def _publish(api, namespace, marker, root, incarnation, old, proof):
     api.patch(current, [{"op": "add", "path": "/status", "value": status}], status=True)
 
 
-def _pending(root, identity):
+def _pending(root, identity, rejected, retained):
     status = root.get("status", {})
     for key, current in status.get("originExecutions", {}).items():
         if current.get("state") != "complete":
@@ -139,14 +140,23 @@ def _pending(root, identity):
             proof = status.get("originExecutionTerminations", {}).get(key)
             power.require(isinstance(proof, dict) and current == terminal(proof),
                           "operator_termination_receipt_changed")
-            if proof.get("observer") != identity:
+            proof_digest = power.digest(proof)
+            if retained.get(key) == proof_digest:
+                continue
+            if proof.get("observer") != identity or rejected == proof_digest:
                 yield key, current, proof["execution"]
 
 
 def recover(api, namespace, marker, identity, *, reader=None):
+    from helpers.native_namespace_cleanup import ANNOTATION
+
+    annotations = api.get("Namespace", None, namespace)["metadata"].get("annotations", {})
+    retained = json.loads(annotations.get(ANNOTATION + "-termination-retained", "{}"))
+    power.require(isinstance(retained, dict), "operator_termination_retention_invalid")
+    rejected = annotations.get(ANNOTATION + "-termination-retry")
     roots = api.rows("TroshkaProject", namespace)
     pending = [(root, key, current, old) for root in roots
-               for key, current, old in _pending(root, identity)]
+               for key, current, old in _pending(root, identity, rejected, retained)]
     if not pending:
         return
     power.require(len(pending) <= 32, "operator_termination_batch_limit")

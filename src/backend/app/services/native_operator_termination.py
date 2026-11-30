@@ -32,12 +32,38 @@ def _known(db, work, proof):
         .one_or_none()
     )
     if row is None:
-        return False
+        return _same_retained_execution(db, work, proof)
     origin.require(
         row.digest == digest(row.payload) and row.payload["proof"] == proof,
         "Operator termination receipt changed",
     )
     return True
+
+
+def _same_retained_execution(db, work, proof):
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    rows = db.query(cleanup.Evidence).filter(
+        cleanup.Evidence.cleanup_id == str(work.id),
+        cleanup.Evidence.phase.like("operator_execution_resolved:%"),
+    )
+    fields = (
+        "version",
+        "cleanupId",
+        "projectId",
+        "clusterUid",
+        "namespaceUid",
+        "rootUid",
+        "execution",
+    )
+    for row in rows:
+        origin.require(
+            row.digest == digest(row.payload), "Operator termination receipt changed"
+        )
+        previous = row.payload["proof"]
+        if all(previous.get(key) == proof.get(key) for key in fields):
+            return True
+    return False
 
 
 def _scope(work, root, key, current, proof):
@@ -151,7 +177,7 @@ def _validate(db, api, work, root, key, current, proof, pins, identity):
     _physical(api, proof)
 
 
-def _notify(api, work):
+def _notify(api, work, *, rejected=None, retained=None):
     from app.services import native_project_namespace_cleanup as cleanup
 
     namespace = cleanup._namespace(api, work.authority)
@@ -165,7 +191,15 @@ def _notify(api, work):
         json.loads(annotations.get(ANNOTATION, "null")) == work.marker,
         "Cleanup fence changed",
     )
-    annotations[ANNOTATION + "-retry"] = str(uuid4())
+    if retained is not None:
+        encoded = json.dumps(retained, sort_keys=True, separators=(",", ":"))
+        if annotations.get(ANNOTATION + "-termination-retained") == encoded:
+            return
+        annotations[ANNOTATION + "-termination-retained"] = encoded
+    else:
+        if rejected is not None:
+            annotations[ANNOTATION + "-termination-retry"] = digest(rejected)
+        annotations[ANNOTATION + "-retry"] = str(uuid4())
     api.patch_namespace(
         work.authority.namespace,
         work.authority.namespace_uid,
@@ -183,21 +217,31 @@ def _executions(api, work):
             )
 
 
+def _validate_or_refresh(db, api, work, root, key, current, proof, pins, identity):
+    try:
+        _validate(db, api, work, root, key, current, proof, pins, identity)
+    except (origin.AccountingUnavailable, _helper().power.ManagedPowerError) as error:
+        if isinstance(proof, dict) and not _known(db, work, proof):
+            _notify(api.new_observation(), work, rejected=proof)
+        raise origin.AccountingUnavailable(str(error)) from error
+
+
 def recover(db, api, work, pins, identity):
     if work.phase != "fencing":
         return work
-    candidates, active = [], False
+    candidates, active, receipts = [], False, {}
     for root, key, current, proof in _executions(api, work):
         active |= current.get("state") != "complete"
         if current.get("outcome") != _helper().OUTCOME:
             continue
-        if isinstance(proof, dict) and not _known(db, work, proof):
-            _notify(api.new_observation(), work)
-        _validate(db, api, work, root, key, current, proof, pins, identity)
+        _validate_or_refresh(db, api, work, root, key, current, proof, pins, identity)
+        receipts[key] = digest(proof)
         if not _known(db, work, proof) or PREFIX + key in work.liabilities.unresolved:
             candidates.append((root, key, current, proof))
     if candidates:
         work = _retain(db, api, work, candidates, pins, identity)
+    if receipts:
+        _notify(api.new_observation(), work, retained=receipts)
     if active or any(v.startswith(PREFIX) for v in work.liabilities.unresolved):
         _notify(api.new_observation(), work)
     return work
@@ -232,7 +276,8 @@ def _retain(db, api, work, candidates, pins, identity):
             "Operator termination changed during retention",
         )
         _validate(db, api, work, root, key, execution, proof, pins, identity)
-        cleanup._evidence(db, work, _receipt_phase(proof), dict(proof=proof))
+        if not _known(db, work, proof):
+            cleanup._evidence(db, work, _receipt_phase(proof), dict(proof=proof))
     resolved = {PREFIX + key for _, key, _, _ in candidates}
     liabilities = work.liabilities.model_copy(
         update={

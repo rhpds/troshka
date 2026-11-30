@@ -922,6 +922,13 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
 
     work = recover(db, api, work, pins, identity)
     api = api.new_observation()
+    namespace = _namespace(api, work.authority)
+    origin.require(
+        namespace is not None and not namespace["metadata"].get("deletionTimestamp"),
+        "Namespace changed during operator recovery",
+    )
+    if TYPE_CHECKING:
+        assert namespace is not None
     if _marker(work, pins, identity) != work.marker:
         return _publish_marker(db, api, work, namespace, operator_namespace)
     if not _acknowledged(api, work, namespace):
