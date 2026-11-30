@@ -382,6 +382,8 @@ def _publish_marker(db, api, work, namespace, operator_namespace):
         namespace is not None and not namespace["metadata"].get("deletionTimestamp"),
         "Namespace unavailable before cleanup fence publication",
     )
+    if TYPE_CHECKING:
+        assert namespace is not None
     pins, identity = api.operator_profile(
         operator_namespace, work.authority.cluster_uid
     )
