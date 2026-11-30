@@ -6,7 +6,7 @@ import json
 
 from helpers import managed_power as power
 
-VERSION = "operator-execution-termination-v1"
+VERSION = "operator-execution-termination-v2"
 OUTCOME = "verified_terminated"
 
 
@@ -50,6 +50,7 @@ def _container_record(container, container_id):
     for state in (container.get("state", {}), container.get("lastState", {})):
         ended = state.get("terminated", {})
         if ended.get("containerID") == container_id and ended.get("finishedAt"):
+            power.require(ended.get("reason") != "ContainerStatusUnknown", "operator_termination_status_unknown")
             finished = datetime.fromisoformat(ended["finishedAt"].replace("Z", "+00:00"))
             power.require(finished.tzinfo is not None and finished <= datetime.now(timezone.utc),
                           "operator_termination_time_invalid")
@@ -68,9 +69,18 @@ def _terminated_container(pod, old):
     power.require(False, "operator_execution_still_present")
 
 
+def require_original_node(old, nodes):
+    anchor = old.get("node")
+    power.require(isinstance(anchor, dict) and all(isinstance(anchor.get(k), str) and anchor[k]
+                  for k in ("name", "uid", "bootID")), "operator_original_node_identity_unavailable")
+    power.require(any(all(node.get(k) == anchor[k] for k in ("name", "uid", "bootID")) for node in nodes),
+                  "operator_original_node_unavailable")
+
+
 def _runtime_absence(api, old, reader):
     nodes = api.nodes()
     before = node_identities(nodes)
+    require_original_node(old, before)
     observations = []
     for node in nodes:
         value = reader(node)
@@ -141,9 +151,9 @@ def _pending(root, identity, rejected, retained):
             power.require(isinstance(proof, dict) and current == terminal(proof),
                           "operator_termination_receipt_changed")
             proof_digest = power.digest(proof)
-            if retained.get(key) == proof_digest:
+            if proof.get("version") == VERSION and retained.get(key) == proof_digest:
                 continue
-            if proof.get("observer") != identity or rejected == proof_digest:
+            if proof.get("version") != VERSION or proof.get("observer") != identity or rejected == proof_digest:
                 yield key, current, proof["execution"]
 
 

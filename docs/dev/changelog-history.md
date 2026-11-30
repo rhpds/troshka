@@ -10,6 +10,7 @@ Dates below are UTC tag-creation dates (commit dates for lightweight tags). Tags
 
 | Tag | Date (UTC) | Source commit |
 | --- | --- | --- |
+| v2026.11.30-operator-recovery-r4 | 2026-11-30 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.30-operator-recovery-r4) |
 | v2026.11.30-operator-recovery-r3 | 2026-11-30 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.30-operator-recovery-r3) |
 | v2026.11.30-operator-recovery-r2 | 2026-11-30 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.30-operator-recovery-r2) |
 | v2026.11.30-operator-recovery-r1 | 2026-11-30 | [release source](https://github.com/rhpds/troshka/commit/v2026.11.30-operator-recovery-r1) |

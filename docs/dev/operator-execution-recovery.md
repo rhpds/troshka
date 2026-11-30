@@ -7,9 +7,22 @@ termination receipt for the exact earlier execution, pod UID, and container ID.
 
 Recovery accepts either an exact terminated-container status or the old pod's
 absence from both the API and every current Ready node's kubelet runtime inventory.
-Node UIDs and boot IDs must remain stable throughout that observation. Missing,
+New producer executions record their original node name, UID, and boot ID before
+starting. The boot ID must match the operator's own kernel boot ID, preventing
+a reused node name from binding an old process to a replacement machine.
+That exact node must participate in runtime verification: a stable current node
+list alone cannot exclude an old process on a removed node. Node UIDs and boot
+IDs must remain stable throughout that observation. Missing,
 unreachable, unready, or changing nodes keep cleanup pending. An execution still
 running in the current container also remains pending.
+An original-node reboot also holds runtime-absence recovery; an exact retained
+container-termination record remains usable. Synthetic `ContainerStatusUnknown`
+termination statuses are not sufficient.
+
+Legacy executions without a recorded node identity cannot use runtime-absence
+recovery. They require an exact terminated-container record or independently
+verified administrative termination evidence. Version 2 receipts enforce this
+boundary; version 1 runtime receipts are not accepted as retained authority.
 
 Runtime checks use the operator service account, the OpenShift kubelet serving CA
 in `openshift-config-managed/kubelet-serving-ca`, and verified HTTPS to node

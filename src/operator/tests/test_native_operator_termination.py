@@ -15,7 +15,7 @@ def setup_case():
     root, api = case()
     marker = mark(api)
     old = {"operator": {**OPERATOR, "name": "old-operator", "uid": "old-pod", "containerId": "old-container", "incarnation": "old-process"},
-           "executionId": "old-execution", "state": "active"}
+           "executionId": "old-execution", "state": "active", "node": {"name": "node", "uid": "node-uid", "bootID": "boot"}}
     api.values["TroshkaProject", "project"]["status"]["originExecutions"] = {"old-process": old}
     nodes = [{"metadata": {"name": "node", "uid": "node-uid"}, "status": {"nodeInfo": {"bootID": "boot"},
               "conditions": [{"type": "Ready", "status": "True"}], "addresses": [{"type": "InternalIP", "address": "10.0.0.1"}]}}]
@@ -144,14 +144,17 @@ def test_cancelled_recovery_thread_remains_tracked(monkeypatch):
 def test_backend_can_request_exact_stale_receipt_refresh_from_same_observer():
     from helpers.native_namespace_cleanup import ANNOTATION
     api, marker, old, nodes = setup_case()
+    other = deepcopy(nodes[0])
+    other["metadata"].update(name="other", uid="other-uid")
+    nodes.append(other)
     termination.recover(api, "ns", marker, OPERATOR, reader=runtime_absent)
     original = deepcopy(api.values["TroshkaProject", "project"]["status"]["originExecutionTerminations"]["old-process"])
-    nodes[0]["status"]["nodeInfo"]["bootID"] = "rebooted"
+    nodes[1]["status"]["nodeInfo"]["bootID"] = "rebooted"
     api.values["Namespace", "ns"]["metadata"]["annotations"][ANNOTATION + "-termination-retry"] = power.digest(original)
     termination.recover(api, "ns", marker, OPERATOR, reader=runtime_absent)
     proof = api.values["TroshkaProject", "project"]["status"]["originExecutionTerminations"]["old-process"]
     assert proof["execution"] == old
-    assert proof["nodes"][0]["bootID"] == "rebooted"
+    assert proof["nodes"][1]["bootID"] == "rebooted"
     termination.recover(api, "ns", marker, OPERATOR, reader=lambda _: pytest.fail("old request must not refresh a new receipt"))
 
 
@@ -179,3 +182,26 @@ def test_ack_preserves_adopted_receipt_after_container_status_is_discarded(monke
     assert retained == proof
     ack = json.loads(api.values["Namespace", "ns"]["metadata"]["annotations"][cleanup.ACK])
     assert ack["operator"] == successor
+
+
+@pytest.mark.parametrize("change", ["missing-anchor", "removed-node", "replaced-node", "rebooted-node"])
+def test_original_node_must_participate_in_runtime_proof(change):
+    api, marker, old, nodes = setup_case()
+    if change == "missing-anchor": old.pop("node")
+    if change == "removed-node": nodes[0]["metadata"].update(name="other", uid="other-uid")
+    if change == "replaced-node": nodes[0]["metadata"]["uid"] = "replacement-uid"
+    if change == "rebooted-node": nodes[0]["status"]["nodeInfo"]["bootID"] = "replacement-boot"
+    with pytest.raises(power.ManagedPowerError, match="original_node"):
+        termination.recover(api, "ns", marker, OPERATOR, reader=runtime_absent)
+    assert not api.calls
+
+
+def test_unknown_container_status_is_not_physical_termination():
+    api, marker, _, _ = setup_case()
+    api.values["Pod", "old-operator"] = {"metadata": {"uid": "old-pod"}, "status": {
+        "containerStatuses": [{"name": "operator", "lastState": {"terminated": {
+            "containerID": "old-container", "finishedAt": "2026-11-30T10:00:00Z",
+            "reason": "ContainerStatusUnknown", "exitCode": 137}}}]}}
+    with pytest.raises(power.ManagedPowerError, match="status_unknown"):
+        termination.recover(api, "ns", marker, OPERATOR, reader=runtime_absent)
+    assert not api.calls

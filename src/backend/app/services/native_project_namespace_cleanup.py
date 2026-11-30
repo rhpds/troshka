@@ -623,7 +623,7 @@ def _diagnostic(row):
         executions={
             key: {
                 field: value.get(field)
-                for field in ("executionId", "state", "outcome", "operator")
+                for field in ("executionId", "state", "outcome", "operator", "node")
             }
             for key, value in executions.items()
         },

@@ -10,6 +10,7 @@ import json
 import os
 from contextvars import ContextVar
 from copy import deepcopy
+from pathlib import Path
 from types import MethodType
 from uuid import uuid4
 
@@ -82,10 +83,31 @@ def producer_digest(root):
     return power.digest({"objects": status.get("originProducerObjects", {}), "epochs": status.get("originCreateEpochs", {})})
 
 
+def _local_boot_id():
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def operator_node(api, identity):
+    pod = api.get("Pod", identity["namespace"], identity["name"])
+    name = pod.get("spec", {}).get("nodeName")
+    require(pod["metadata"]["uid"] == identity["uid"] and isinstance(name, str) and name,
+            "origin_operator_node_binding_unavailable")
+    node = api.get("Node", None, name)
+    meta = node["metadata"]
+    require(meta.get("name") == name and meta.get("uid") and not meta.get("deletionTimestamp")
+            and any(c.get("type") == "Ready" and c.get("status") == "True"
+                    for c in node.get("status", {}).get("conditions", [])), "origin_operator_node_unavailable")
+    boot = _local_boot_id()
+    require(bool(boot) and node.get("status", {}).get("nodeInfo", {}).get("bootID") == boot,
+            "origin_operator_node_boot_changed")
+    return {"name": name, "uid": meta["uid"], "bootID": boot}
+
+
 def register(api, root, namespace):
     if "originCheckpoint" not in root.get("spec", {}):
         return None
     identity = operator_identity(api)
+    node = operator_node(api, identity)
     current = assert_open(api, root, namespace)
     status = deepcopy(current.get("status", {}))
     executions = status.setdefault("originExecutions", {})
@@ -93,22 +115,22 @@ def register(api, root, namespace):
     previous = executions.get(identity["incarnation"])
     require(previous is None or previous.get("state") == "complete", "origin_prior_execution_unresolved")
     require(len(executions) < 1000 or previous is not None, "origin_execution_history_limit")
-    executions[identity["incarnation"]] = {"operator": identity, "executionId": execution_id, "state": "active"}
+    executions[identity["incarnation"]] = {"operator": identity, "executionId": execution_id, "state": "active", "node": node}
     api.patch(current, [{"op": "add", "path": "/status", "value": status}], status=True)
-    return execution_id, identity
+    return execution_id, identity, node
 
 
 def complete(api, root, namespace, execution, *, outcome="returned"):
     if execution is None:
         return
-    execution_id, identity = execution
+    execution_id, identity, node = execution
     current = power.root_for(root, namespace, api)
     status = deepcopy(current.get("status", {}))
     key = identity["incarnation"]
     saved = status.get("originExecutions", {}).get(key)
-    require(saved == {"operator": identity, "executionId": execution_id, "state": "active"} and operator_identity(api) == identity,
+    require(saved == {"operator": identity, "executionId": execution_id, "state": "active", "node": node} and operator_identity(api) == identity,
             "origin_execution_identity_changed")
-    status["originExecutions"][key] = {"operator": identity, "executionId": execution_id, "state": "complete", "outcome": outcome}
+    status["originExecutions"][key] = {**saved, "state": "complete", "outcome": outcome}
     api.patch(current, [{"op": "add", "path": "/status", "value": status}], status=True)
 
 

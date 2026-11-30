@@ -25,6 +25,8 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   container termination or complete node-runtime observations. Cleanup retains
   the evidence before releasing the matching hold; live or uncertain executions
   remain protected across operator replacements.
+  Runtime recovery binds new executions to their original node UID, so removing
+  an unreachable node from the cluster cannot falsely establish termination.
 
 - BMC recovery clears interrupted registry releases only for fully completed
   command records, including during cancellation and with new commands disabled.

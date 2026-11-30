@@ -104,6 +104,7 @@ def test_resume_then_update_managed_wrappers_share_original_post_fence(held_capt
     from tests.test_native_origin_drain import OPERATOR
 
     monkeypatch.setattr(drain, 'operator_identity', lambda api: deepcopy(OPERATOR))
+    monkeypatch.setattr(drain, 'operator_node', lambda api, identity: {'name': 'node', 'uid': 'node-uid', 'bootID': 'boot'})
     _, posts, acknowledge, dispatch, _ = held_capture
     with pytest.raises(checkpoint.CheckpointHold, match='intent_pending'):
         dispatch(wrapped=True)

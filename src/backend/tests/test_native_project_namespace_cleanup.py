@@ -1339,6 +1339,7 @@ def _termination_case(q):
         ),
         executionId="old-execution",
         state="active",
+        node=dict(name="node", uid="node-uid", bootID="boot"),
     )
     live["status"] = dict(originExecutions={"old-process": old})
     q.request()
@@ -1355,7 +1356,7 @@ def _termination_case(q):
     )
     q.api.nodes = lambda: [deepcopy(node)]
     proof = dict(
-        version="operator-execution-termination-v1",
+        version="operator-execution-termination-v2",
         cleanupId=str(work.id),
         projectId=q.project_id,
         clusterUid=work.authority.cluster_uid,
@@ -1450,7 +1451,7 @@ def test_stale_unretained_termination_requests_exact_receipt_refresh(namespace_c
     q = namespace_case
     _, proof, node = _termination_case(q)
     node["status"]["nodeInfo"]["bootID"] = "rebooted"
-    with pytest.raises(AccountingUnavailable, match="node evidence changed"):
+    with pytest.raises(AccountingUnavailable, match="original_node_unavailable"):
         q.advance()
     annotations = q.values["Namespace", q.namespace]["metadata"]["annotations"]
     assert annotations[cleanup.ANNOTATION + "-termination-retry"] == digest(proof)
@@ -1491,6 +1492,28 @@ def test_retention_ack_retries_after_commit_and_transport_failure(
         q.api, "nodes", lambda: pytest.fail("termination already durably established")
     )
     assert q.advance().phase != "fencing"
+
+
+def test_legacy_runtime_receipt_is_not_grandfathered_from_retained_evidence(
+    namespace_case,
+):
+    from app.services import native_operator_termination as termination
+
+    q = namespace_case
+    root, proof, _ = _termination_case(q)
+    proof["version"] = "operator-execution-termination-v1"
+    root["status"]["originExecutions"]["old-process"][
+        "terminationEvidenceDigest"
+    ] = digest(proof)
+    with q.sessions() as db:
+        work = cleanup.states(db, q.project_id)[0]
+        cleanup._evidence(
+            db, work, termination._receipt_phase(proof), dict(proof=proof)
+        )
+        db.commit()
+    with pytest.raises(AccountingUnavailable, match="scope changed"):
+        q.advance()
+    assert not q.calls
 
 
 @pytest.mark.parametrize(

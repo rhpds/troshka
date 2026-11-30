@@ -114,7 +114,7 @@ def _history(db, work, root, key, proof):
                 origin.require(
                     all(
                         previous.get(k) == proof["execution"].get(k)
-                        for k in ("executionId", "operator")
+                        for k in ("executionId", "operator", "node")
                     ),
                     "Original operator execution changed",
                 )
@@ -141,6 +141,7 @@ def _physical(api, proof):
         "Operator runtime node evidence unavailable",
     )
     expected = _helper().node_identities(api.nodes())
+    _helper().require_original_node(proof["execution"], expected)
     identities = [
         {k: row.get(k) for k in ("name", "uid", "bootID")} for row in observations
     ]

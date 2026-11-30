@@ -20,6 +20,7 @@ def operator_identity(monkeypatch):
     from helpers import native_origin_drain as drain
 
     monkeypatch.setattr(drain, "operator_identity", lambda api: deepcopy(OPERATOR))
+    monkeypatch.setattr(drain, "_local_boot_id", lambda: "boot")
     monkeypatch.setattr(power, "_locks", {})
 
 
@@ -35,6 +36,10 @@ def case():
     pod = resource("Pod", "operator", rs, status={"phase": "Running", "containerStatuses": [{"name": "operator",
         "ready": True, "state": {"running": {"startedAt": "start"}}, "containerID": "container", "imageID": "qualified-image"}]})
     pod["metadata"]["labels"] = {"app": "operator"}
+    pod.setdefault("spec", {})["nodeName"] = "operator-node"
+    node = {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "operator-node", "uid": "operator-node-uid"},
+        "status": {"nodeInfo": {"bootID": "boot"}, "conditions": [{"type": "Ready", "status": "True"}]}}
+    api.values["Node", "operator-node"] = node
     for value in (deployment, rs, pod):
         value["metadata"]["namespace"] = "operators"
         api.values[value["kind"], value["metadata"]["name"]] = value
@@ -363,6 +368,29 @@ def test_execution_registration_cannot_overwrite_active_same_incarnation():
         drain.register(api, root, "ns")
     saved = api.values["TroshkaProject", "project"]["status"]["originExecutions"]["process"]
     assert saved["executionId"] == execution[0] and saved["state"] == "active"
+
+
+def test_execution_registration_retains_original_node_identity():
+    from helpers import native_origin_drain as drain
+    root, api = case()
+    execution = drain.register(api, root, "ns")
+    record = api.values["TroshkaProject", "project"]["status"]["originExecutions"]["process"]
+    assert record["node"] == {"name": "operator-node", "uid": "operator-node-uid", "bootID": "boot"}
+    drain.complete(api, root, "ns", execution)
+    assert api.values["TroshkaProject", "project"]["status"]["originExecutions"]["process"]["node"] == record["node"]
+
+
+@pytest.mark.parametrize("change", ["missing-binding", "not-ready", "deleting", "physical-node-replaced"])
+def test_execution_cannot_start_without_live_node_binding(change):
+    from helpers import native_origin_drain as drain
+    root, api = case()
+    if change == "missing-binding": api.values["Pod", "operator"]["spec"].pop("nodeName")
+    if change == "not-ready": api.values["Node", "operator-node"]["status"]["conditions"][0]["status"] = "Unknown"
+    if change == "deleting": api.values["Node", "operator-node"]["metadata"]["deletionTimestamp"] = "now"
+    if change == "physical-node-replaced": api.values["Node", "operator-node"]["status"]["nodeInfo"]["bootID"] = "different-physical-boot"
+    with pytest.raises(power.ManagedPowerError, match="node"):
+        drain.register(api, root, "ns")
+    assert not api.calls
 
 
 @pytest.mark.parametrize("change", ["overlap", "rollout", "replacement", "image", "owner"])
