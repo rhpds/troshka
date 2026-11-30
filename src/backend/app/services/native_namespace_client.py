@@ -28,11 +28,21 @@ class NamespaceClient(InventoryClient):
         return inventory_rows(self, namespace, [self.resource(kind)])
 
     def nodes(self):
-        return inventory_rows(
-            self,
-            None,
-            [dict(path="/api/v1", resource="nodes", kind="Node", version="v1")],
+        page = self.path("/api/v1/nodes", [("limit", "1000")])
+        if not isinstance(page, dict):
+            raise origin.AccountingUnavailable(
+                "Operator runtime node inventory unavailable"
+            )
+        rows = page.get("items")
+        origin.require(
+            page.get("kind") == "NodeList"
+            and isinstance(rows, list)
+            and 0 < len(rows) <= 1000
+            and page.get("metadata", {}).get("resourceVersion")
+            and not page.get("metadata", {}).get("continue"),
+            "Operator runtime node inventory incomplete",
         )
+        return rows
 
     def get(self, kind, namespace, name):
         resource = self.resource(kind)
