@@ -14,6 +14,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
+- Native project cleanup remains available after collector configuration updates
+  when the protected target and enrollment still match. In-flight custody
+  publication keeps its exact configuration check; invalid retained cleanup
+  authority returns an accounting denial instead of an internal server error.
+
 - BMC recovery clears interrupted registry releases only for fully completed
   command records, including during cancellation and with new commands disabled.
   Retained media follows the exact VM UID across Redfish discovery alias changes;

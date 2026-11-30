@@ -32,7 +32,10 @@ def _origin(db, project, intent):
     )
     if TYPE_CHECKING:
         assert namespace is not None
-    held = custody.retained(db, project, require_complete=False)
+    try:
+        held = custody.retained(db, project, require_complete=False)
+    except ValueError as error:
+        raise origin.AccountingUnavailable(str(error)) from error
     source = dict(
         intent=intent.model_dump(mode="json"),
         namespace=namespace.model_dump(mode="json"),

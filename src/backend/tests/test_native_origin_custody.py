@@ -528,6 +528,44 @@ def test_enrollment_only_does_not_create_storage_or_cleanup_authority(custody_ca
             custody.retained(db, db.get(Project, q.project_id), require_complete=True)
 
 
+def test_retained_custody_survives_runtime_rotation(custody_case, monkeypatch):
+    q = custody_case
+    row_id, _ = publish(q)
+    monkeypatch.setattr(
+        custody, "runtime_profile", lambda _: (str(q.target_id), q.pins, "rotated")
+    )
+    with q.sessions() as db:
+        assert (
+            custody.retained(db, db.get(Project, q.project_id), require_complete=True)[
+                0
+            ].id
+            == row_id
+        )
+
+
+def test_retained_custody_rejects_changed_runtime_target(custody_case, monkeypatch):
+    from uuid import uuid4
+
+    q = custody_case
+    publish(q)
+    monkeypatch.setattr(
+        custody, "runtime_profile", lambda _: (str(uuid4()), q.pins, "rotated")
+    )
+    with q.sessions() as db, pytest.raises(ValueError, match="runtime profile changed"):
+        custody.retained(db, db.get(Project, q.project_id))
+
+
+def test_retained_custody_rejects_unanchored_runtime_pins(custody_case, monkeypatch):
+    q = custody_case
+    publish(q)
+    pins = q.pins.model_copy(update={"collector_ids": ["untrusted-collector"]})
+    monkeypatch.setattr(
+        custody, "runtime_profile", lambda _: (str(q.target_id), pins, "rotated")
+    )
+    with q.sessions() as db, pytest.raises(ValueError, match="anchor invalid"):
+        custody.retained(db, db.get(Project, q.project_id))
+
+
 def test_complete_custody_is_secret_free_and_revalidated(custody_case, monkeypatch):
     q = custody_case
     _, verified = publish(q)

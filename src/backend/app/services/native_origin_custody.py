@@ -1010,12 +1010,14 @@ def retained(db, project, *, require_complete=False):
         domain.id == row.domain_id and prepared.root in manifest.pins.project_roots,
         "Origin protected domain scope changed",
     )
-    target, pins, profile_digest = runtime_profile(domain.id)
+    # Runtime transport (toolbox incarnation, credentials paths, BMC profiles)
+    # can rotate after publication. Authenticate today's inputs against the
+    # same enrollment chain; the historical I/O seal is enforced at publication,
+    # not used as a permanent lease on a particular collector configuration.
+    target, pins, _ = runtime_profile(domain.id)
     _, configured_manifest = _anchored_domain(db, pins)
     require(
-        target == str(manifest.request.target_id)
-        and configured_manifest == manifest
-        and profile_digest == prepared.profile_digest,
+        target == str(manifest.request.target_id) and configured_manifest == manifest,
         "Origin protected runtime profile changed",
     )
     enrollment.retained_enrollment(

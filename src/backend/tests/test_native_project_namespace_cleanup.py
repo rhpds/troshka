@@ -2271,6 +2271,52 @@ def test_origin_null_domain_soft_seal_retains_inventory_for_orphan_proof(
     assert q.advance().phase == "namespace_delete_requested"
 
 
+def test_delete_after_collector_rotation_retains_cleanup_authority(
+    origin_namespace_case, monkeypatch
+):
+    from app.services import native_origin_custody as custody
+
+    q = origin_namespace_case
+    origin_support.publish(q)
+    monkeypatch.setattr(
+        custody, "runtime_profile", lambda _: (str(q.target_id), q.pins, "rotated")
+    )
+    q.cleanup_mode = "delete"
+    assert q.request()["status"] == "cleanup_pending"
+    for _ in range(6):
+        work = q.advance()
+        if work.phase == "namespace_absent":
+            break
+    assert work.phase == "namespace_absent"
+    assert work.mode == "delete"
+    assert work.authority.namespace_uid == q.root.namespace_uid
+    assert ("Namespace", q.namespace, False) in q.calls
+
+
+def test_delete_reports_changed_custody_as_accounting_denial(
+    origin_namespace_case, monkeypatch
+):
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from app.services import native_origin_custody as custody
+
+    q = origin_namespace_case
+    origin_support.publish(q)
+    monkeypatch.setattr(
+        custody, "runtime_profile", lambda _: (str(uuid4()), q.pins, "rotated")
+    )
+    q.cleanup_mode = "delete"
+    with pytest.raises(HTTPException) as caught:
+        q.request()
+    assert caught.value.status_code == 409
+    assert "Origin protected runtime profile changed" in str(caught.value.detail)
+    assert not q.calls
+    with q.sessions() as db:
+        assert not cleanup.states(db, q.project_id)
+
+
 def test_incomplete_retained_custody_cannot_authorize_deletion(origin_namespace_case):
     q = origin_namespace_case
     origin_support.publish(q, mode="enroll")
@@ -2726,7 +2772,7 @@ def test_retained_cleanup_rejects_unrelated_enrollment(
         domain.enrollment_id = unrelated.id
         db.commit()
     with pytest.raises(
-        ValueError,
+        AccountingUnavailable if authority_kind == "origin" else ValueError,
         match="without a supported domain extension|no exact protected pins anchor",
     ):
         q.advance()
