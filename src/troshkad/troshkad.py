@@ -1609,6 +1609,23 @@ def _build_boot_parts(firmware, secure_boot, boot_devs):
     return boot_parts
 
 
+def _build_tpm_args(params):
+    """Return virt-install ``--tpm`` arguments for a project VM.
+
+    Recent virt-install releases auto-add a ``tpm-crb`` device to UEFI
+    guests. Hosts whose swtpm SELinux policy is missing or incompatible then
+    fail to boot with::
+
+        cannot execute binary /usr/bin/swtpm: Permission denied
+
+    Troshka treats TPM as opt-in (``tpmEnabled``), so disable the implicit
+    device unless the caller explicitly requests one.
+    """
+    if params.get("tpm") or params.get("tpm_enabled"):
+        return ["--tpm", "emulator,version=2.0"]
+    return ["--tpm", "none"]
+
+
 def _append_vm_graphics_and_input(cmd, params, headless, video_model, input_model):
     """Append virt-install graphics/video/input args for headless or VNC consoles."""
     if headless:
@@ -1692,6 +1709,7 @@ def _handle_vm_create(job, params):
     boot_parts = _build_boot_parts(firmware, secure_boot, boot_devs)
     cmd.extend(["--boot", ",".join(boot_parts)])
     cmd.extend(["--install", "no_install=yes"])
+    cmd.extend(_build_tpm_args(params))
     disk_cache = params.get("disk_cache")
     for disk in disks:
         path = _prepare_disk_link(job, disk)

@@ -10925,3 +10925,24 @@ class TestAppendVmGraphics(unittest.TestCase):
         )
         self.assertIn("vnc,listen=0.0.0.0", cmd)
         self.assertIn("virtio", cmd)
+
+
+# ── _build_tpm_args ──
+
+
+def test_build_tpm_args_defaults_none():
+    assert troshkad._build_tpm_args({}) == ["--tpm", "none"]
+
+
+def test_build_tpm_args_tpm_enabled():
+    assert troshkad._build_tpm_args({"tpm_enabled": True}) == [
+        "--tpm",
+        "emulator,version=2.0",
+    ]
+
+
+def test_build_tpm_args_tpm_flag():
+    assert troshkad._build_tpm_args({"tpm": True}) == [
+        "--tpm",
+        "emulator,version=2.0",
+    ]

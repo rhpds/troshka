@@ -12,6 +12,18 @@ These summaries describe work recorded in Git, not deployment verification or
 an exhaustive list of every fix. Exact release tags and all 3,053 historical
 commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
+## December 2026 — ocpvirt TPM boot fix
+
+- Project VMs: troshkad now passes `--tpm none` to `virt-install` unless a TPM
+  is explicitly requested. Recent `virt-install` releases auto-add a `tpm-crb`
+  device to UEFI guests; on hosts whose swtpm SELinux policy is missing or
+  incompatible, libvirt then refuses to boot the domain with
+  `cannot execute binary /usr/bin/swtpm: Permission denied`. TPM remains
+  opt-in via `tpmEnabled`. Existing VM definitions are unchanged; only VMs
+  created or recreated after this release are affected. Scope is troshkad-managed
+  hosts (AWS, ocpvirt, and other troshkad providers); the kubevirt-native
+  operator path is unaffected.
+
 ## November 2026 — Groups, quotas, and native storage accounting
 
 - Native storage checkpoints: a separate `nativeCollection.runtimeEnabled`
