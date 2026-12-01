@@ -329,6 +329,55 @@ class TestVmHandlers(unittest.TestCase):
         self.assertIn("troshka-aabbccdd-11223344", cmd)
 
     @patch("troshkad.subprocess.Popen")
+    def test_vm_create_disables_implicit_tpm(self, mock_popen):
+        mock_popen.return_value = _mock_popen(stdout="Domain created")
+        job = troshkad._create_job(
+            "vms/create",
+            {
+                "domain_name": "troshka-aabbccdd-11223344",
+                "vcpus": 2,
+                "ram_mb": 4096,
+                "disks": [
+                    {
+                        "path": "/var/lib/troshka/vms/proj/aabb-1122.qcow2",
+                        "bus": "virtio",
+                    }
+                ],
+                "networks": [{"bridge": "br-troshka-abc", "model": "virtio"}],
+                "firmware": "uefi",
+            },
+        )
+        troshkad._handle_vm_create(job, job["params"])
+        cmd = mock_popen.call_args_list[0][0][0]
+        tpm_idx = cmd.index("--tpm")
+        self.assertEqual(cmd[tpm_idx + 1], "none")
+
+    @patch("troshkad.subprocess.Popen")
+    def test_vm_create_tpm_when_enabled(self, mock_popen):
+        mock_popen.return_value = _mock_popen(stdout="Domain created")
+        job = troshkad._create_job(
+            "vms/create",
+            {
+                "domain_name": "troshka-aabbccdd-11223344",
+                "vcpus": 2,
+                "ram_mb": 4096,
+                "disks": [
+                    {
+                        "path": "/var/lib/troshka/vms/proj/aabb-1122.qcow2",
+                        "bus": "virtio",
+                    }
+                ],
+                "networks": [{"bridge": "br-troshka-abc", "model": "virtio"}],
+                "firmware": "uefi",
+                "tpm_enabled": True,
+            },
+        )
+        troshkad._handle_vm_create(job, job["params"])
+        cmd = mock_popen.call_args_list[0][0][0]
+        tpm_idx = cmd.index("--tpm")
+        self.assertEqual(cmd[tpm_idx + 1], "emulator,version=2.0")
+
+    @patch("troshkad.subprocess.Popen")
     def test_vm_create_uefi_uses_q35(self, mock_popen):
         mock_popen.return_value = _mock_popen(stdout="Domain created")
         job = troshkad._create_job(
