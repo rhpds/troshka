@@ -43,7 +43,7 @@ def test_dev_can_follow_main(bootstrap):
 def test_dev_latest_does_not_replace_database_images(bootstrap):
     values = {"postgres": {"image": "postgres:16"}}
     bootstrap.dev_images(values)
-    assert values["backend"]["image"] == {"repository": "quay.io/redhat-gpte/troshka-backend", "tag": "latest"}
+    assert values["backend"]["image"] == {"repository": "quay.io/rhpds/troshka-backend", "tag": "latest"}
     assert values["frontend"]["image"]["tag"] == "latest"
     assert values["postgres"]["image"] == "postgres:16"
 

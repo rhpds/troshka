@@ -56,7 +56,7 @@ def no_credentials(values):
 def dev_images(values):
     for component in ("backend", "frontend"):
         values.setdefault(component, {})["image"] = {
-            "repository": f"quay.io/redhat-gpte/troshka-{component}", "tag": "latest"}
+            "repository": f"quay.io/rhpds/troshka-{component}", "tag": "latest"}
 
 
 def image_updater(name, namespace):
@@ -64,7 +64,7 @@ def image_updater(name, namespace):
             "metadata": {"name": name, "namespace": namespace},
             "spec": {"writeBackConfig": {"method": "argocd"}, "applicationRefs": [{
                 "namePattern": name, "images": [{
-                    "alias": component, "imageName": f"quay.io/redhat-gpte/troshka-{component}:latest",
+                    "alias": component, "imageName": f"quay.io/rhpds/troshka-{component}:latest",
                     "commonUpdateSettings": {"updateStrategy": "digest", "forceUpdate": True},
                     "manifestTargets": {"helm": {"name": f"{component}.image.repository",
                                                  "tag": f"{component}.image.tag"}}}

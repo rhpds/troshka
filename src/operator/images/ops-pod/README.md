@@ -28,8 +28,8 @@ are built and pushed by CI. The GitHub Actions `build-operator` job in
 builds and pushes:
 
 ```
-quay.io/redhat-gpte/troshka-ops-pod:<sha>
-quay.io/redhat-gpte/troshka-ops-pod:latest
+quay.io/rhpds/troshka-ops-pod:<sha>
+quay.io/rhpds/troshka-ops-pod:latest
 ```
 
 CI builds the image tracking the latest `stable` OpenShift client/installer
@@ -39,7 +39,7 @@ CI builds the image tracking the latest `stable` OpenShift client/installer
 podman build \
   -f src/operator/images/ops-pod/Dockerfile \
   --build-arg OCP_VERSION=stable \
-  -t quay.io/redhat-gpte/troshka-ops-pod:latest \
+  -t quay.io/rhpds/troshka-ops-pod:latest \
   src/operator/images/ops-pod/
 ```
 
@@ -60,11 +60,11 @@ Build args:
 The backend resolves the image ref from config key **`ocp.ops_pod_image`**
 (`src/backend/config/config.yaml`), overridable via
 `TROSHKA_OCP__OPS_POD_IMAGE`. When empty, `ops_pod_scaffold._resolve_ops_pod_image()`
-falls back to the baked default `quay.io/redhat-gpte/troshka-ops-pod:latest`.
+falls back to the baked default `quay.io/rhpds/troshka-ops-pod:latest`.
 
 ## TODO before the live run works
 
-- The image must be **published** to `quay.io/redhat-gpte/troshka-ops-pod`
+- The image must be **published** to `quay.io/rhpds/troshka-ops-pod`
   before an ops-pod install can run (the config default points there).
 - If/when the `troshka.cloud` collection is published to Galaxy / Automation Hub,
   switch `TROSHKA_COLLECTION_GIT` to a versioned collection ref for reproducible,

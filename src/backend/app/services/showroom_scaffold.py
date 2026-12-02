@@ -26,7 +26,7 @@ SHOWROOM_COOKIE_NAME = "troshka_sr"
 # image, where oc could not exec — no glibc loader.) The merged kubeconfig for
 # every deployed cluster is injected onto the shared /showroom disk at deploy time
 # (0644, readable by uid 1000); cluster-shell points KUBECONFIG there.
-CLUSTER_TERMINAL_IMAGE = "quay.io/redhat-gpte/troshka-terminal:latest"
+CLUSTER_TERMINAL_IMAGE = "quay.io/rhpds/troshka-terminal:latest"
 # Baked into CLUSTER_TERMINAL_IMAGE (see its cluster-shell file).
 _CLUSTER_SHELL_PATH = "/usr/local/bin/cluster-shell"
 # Friendly auto-refresh page shown by the app-proxy when the upstream isn't ready

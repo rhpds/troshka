@@ -50,7 +50,7 @@ def synthetic_profile():
         "preallocation": "disabled",
         "initial_storage_bound_bytes": 32,
         "reservation_semantics": "measured-startup-allowance-v1",
-        "vnc_image": "quay.io/redhat-gpte/troshka-vnc-proxy:v0-synthetic-acceptance",
+        "vnc_image": "quay.io/rhpds/troshka-vnc-proxy:v0-synthetic-acceptance",
     }
 
 
@@ -83,6 +83,19 @@ def test_synthetic_initialization_envelope_roundtrips_without_certifying_physics
     )
 
 
+@pytest.mark.parametrize("org", ["rhpds", "redhat-gpte"])
+def test_vnc_image_accepts_both_registry_orgs(org):
+    """Stored evidence written before the quay.io/rhpds move must still validate."""
+    supplied = synthetic_profile()
+    supplied["vnc_image"] = f"quay.io/{org}/troshka-vnc-proxy:v2026.12.1"
+    assert (
+        capability(supplied).model_dump(mode="json")["initialization_evidence"][
+            "vnc_image"
+        ]
+        == supplied["vnc_image"]
+    )
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -95,8 +108,8 @@ def test_synthetic_initialization_envelope_roundtrips_without_certifying_physics
         ("initial_storage_bound_bytes", -1),
         ("initial_storage_bound_bytes", 0),
         ("reservation_semantics", "physical-upper-bound-v1"),
-        ("vnc_image", "quay.io/redhat-gpte/troshka-vnc-proxy:latest"),
-        ("vnc_image", "quay.io/redhat-gpte/troshka-vnc-proxy@sha256:" + "a" * 64),
+        ("vnc_image", "quay.io/rhpds/troshka-vnc-proxy:latest"),
+        ("vnc_image", "quay.io/rhpds/troshka-vnc-proxy@sha256:" + "a" * 64),
         ("vnc_image", "quay.io/foreign/troshka-vnc-proxy:v1"),
         ("minimum_capacity_bytes", 0),
         ("minimum_capacity_bytes", 8192),

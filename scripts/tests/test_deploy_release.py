@@ -32,7 +32,7 @@ def deployment():
                     "containers": [
                         {
                             "name": "worker",
-                            "image": "quay.io/redhat-gpte/troshka-backend:production",
+                            "image": "quay.io/rhpds/troshka-backend:production",
                         }
                     ]
                 }
@@ -54,7 +54,7 @@ def pod(name, digest="sha256:new", ready=True):
                 {
                     "name": "worker",
                     "ready": ready,
-                    "imageID": "quay.io/redhat-gpte/troshka-backend@" + digest,
+                    "imageID": "quay.io/rhpds/troshka-backend@" + digest,
                 }
             ]
         },
@@ -162,7 +162,7 @@ def test_unobserved_generation_is_not_success(release):
 def test_image_roles_do_not_confuse_vnc_with_other_repositories(release):
     assert (
         release.image_role(
-            "quay.io/redhat-gpte/troshka-vnc-proxy:production@sha256:abc"
+            "quay.io/rhpds/troshka-vnc-proxy:production@sha256:abc"
         )
         == "vnc-proxy"
     )
@@ -278,8 +278,8 @@ def test_promote_includes_terminal_and_ops_pod_and_verifies_destination(
 
     monkeypatch.setattr(release, "run", run)
     release.promote("vtest")
-    assert "docker://quay.io/redhat-gpte/troshka-terminal:production" in copied
-    assert "docker://quay.io/redhat-gpte/troshka-ops-pod:production" in copied
+    assert "docker://quay.io/rhpds/troshka-terminal:production" in copied
+    assert "docker://quay.io/rhpds/troshka-ops-pod:production" in copied
     assert len(copied) == 10
 
 
@@ -926,7 +926,7 @@ def test_operator_contract_patch_failure_aborts_before_image_update(release, mon
 def helper_deployment(annotation=None, name="bmc"):
     dep = deployment()
     dep["metadata"].update(namespace="troshka-project", name=name)
-    dep["spec"]["template"]["spec"]["containers"][0]["image"] = "quay.io/redhat-gpte/troshka-bmc:production"
+    dep["spec"]["template"]["spec"]["containers"][0]["image"] = "quay.io/rhpds/troshka-bmc:production"
     if annotation is not None:
         dep["spec"]["template"]["metadata"] = {"annotations": {
             "k8s.v1.cni.cncf.io/networks": annotation,

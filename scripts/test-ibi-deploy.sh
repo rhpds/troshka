@@ -13,7 +13,7 @@
 #   - ~/troshka-ansible-collection installed
 #   - ~/secrets/troshka-api-key.txt
 #   - ~/secrets/ocp4-pull-secret.json
-#   - Seed image available: quay.io/redhat-gpte/sno-seed:4.22
+#   - Seed image available: quay.io/rhpds/sno-seed:4.22
 #
 set -euo pipefail
 

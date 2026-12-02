@@ -2,7 +2,7 @@ import json
 import os
 
 _IMAGE_TAG = os.environ.get("IMAGE_TAG", "latest")
-SUSHY_IMAGE = f"quay.io/redhat-gpte/troshka-bmc:{_IMAGE_TAG}"
+SUSHY_IMAGE = f"quay.io/rhpds/troshka-bmc:{_IMAGE_TAG}"
 
 # Deployment-level annotation recording which node set the sushy Deployment was
 # built for. The project reconcile (``_ensure_bmc_deployment``) compares this

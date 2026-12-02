@@ -47,7 +47,7 @@
 - **Provider driver**: `src/backend/app/services/providers/kubevirt.py` — thin layer creating/watching CRDs
 - **Operator**: `src/operator/` — Python/kopf, deployed to `troshka-operator` namespace (configurable)
 - **CRDs**: `src/operator/crds/` — TroshkaProject, TroshkaNetwork, TroshkaVM
-- **Container images**: operator, dnsmasq, gateway, troshka-tools, sushy, vnc-proxy — built by CI, pushed to `quay.io/redhat-gpte/troshka-*`
+- **Container images**: operator, dnsmasq, gateway, troshka-tools, sushy, vnc-proxy — built by CI, pushed to `quay.io/rhpds/troshka-*`
 - **Prerequisites**: OCP 4.14+, OpenShift Virtualization (KubeVirt + CDI), ODF (Ceph RBD + CephFS), OVN-Kubernetes secondary networks
 - **RBAC**: uses same `troshka` SA as nested ocpvirt — `infra/ocpvirt-rbac.yaml` has all permissions for both provider types
 - **Pre-root origin inventory**: administrators install the `troshka-origin-inventory` ClusterRole from that manifest. It grants only LIST of all API groups/resources; its RoleBinding is created only in a managed project's original, receipted namespace. The provider receives exact-name `bind` authority, with no ClusterRoleBinding to this role. External namespaces and `troshka-cache` never receive this inventory binding. Both `scripts/apply-ocpvirt-rbac.sh` and the provider manifest filter in `scripts/deploy-full.sh` include the role; release namespace loops do not distribute its binding.

@@ -40,8 +40,10 @@ class InitializationEvidence(Evidence):
     # Required explicit consent to possible creation-time overage. The existing
     # amount field is a per-PVC allowance, not a proved physical upper bound.
     reservation_semantics: Literal["measured-startup-allowance-v1"]
+    # Evidence records written before the registry move to quay.io/rhpds still
+    # carry redhat-gpte refs; both orgs must re-validate for stored records.
     vnc_image: str = Field(
-        pattern=r"^quay\.io/redhat-gpte/troshka-vnc-proxy:v[0-9][A-Za-z0-9_.-]{0,126}$"
+        pattern=r"^quay\.io/(?:rhpds|redhat-gpte)/troshka-vnc-proxy:v[0-9][A-Za-z0-9_.-]{0,126}$"
     )
 
     @model_validator(mode="after")

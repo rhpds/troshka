@@ -17,7 +17,7 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 REGISTRY = "quay.io"
-IMAGE = "redhat-gpte/troshka-operator"
+IMAGE = "rhpds/troshka-operator"
 TAG = "production"
 POLL_INTERVAL = 300
 K8S_REQUEST_TIMEOUT = 15

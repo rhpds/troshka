@@ -1,5 +1,5 @@
 # Troshka local quickstart control plane (Podman/Docker Compose).
-# Images: quay.io/redhat-gpte/troshka-*
+# Images: quay.io/rhpds/troshka-*
 name: troshka
 
 services:
@@ -55,7 +55,7 @@ services:
     restart: "no"
 
   backend:
-    image: quay.io/redhat-gpte/troshka-backend:${TROSHKA_IMAGE_TAG:-latest}
+    image: quay.io/rhpds/troshka-backend:${TROSHKA_IMAGE_TAG:-latest}
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,7 +83,7 @@ services:
       TROSHKA_COMPOSE_DIR: /var/lib/troshka/compose-updater
 
   tunnel:
-    image: quay.io/redhat-gpte/troshka-backend:${TROSHKA_IMAGE_TAG:-latest}
+    image: quay.io/rhpds/troshka-backend:${TROSHKA_IMAGE_TAG:-latest}
     command:
       - uvicorn
       - app.tunnel_main:app
@@ -118,7 +118,7 @@ services:
       TROSHKA_AWS__SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
 
   worker:
-    image: quay.io/redhat-gpte/troshka-backend:${TROSHKA_IMAGE_TAG:-latest}
+    image: quay.io/rhpds/troshka-backend:${TROSHKA_IMAGE_TAG:-latest}
     command: ["python3", "-m", "app.workers.deploy_worker"]
     depends_on:
       postgres:
@@ -139,7 +139,7 @@ services:
       TROSHKA_AWS__SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
 
   frontend:
-    image: quay.io/redhat-gpte/troshka-frontend:${TROSHKA_IMAGE_TAG:-latest}
+    image: quay.io/rhpds/troshka-frontend:${TROSHKA_IMAGE_TAG:-latest}
     depends_on:
       - backend
     ports:

@@ -45,7 +45,7 @@ def test_enabled_publisher_uses_backend_image_and_persistent_state_without_runti
     assert "runAsUser" not in pod["securityContext"]
     assert "fsGroup" not in pod["securityContext"]
     container, = pod["containers"]
-    assert container["image"] == "quay.io/redhat-gpte/troshka-backend:v2026.11.27"
+    assert container["image"] == "quay.io/rhpds/troshka-backend:v2026.11.27"
     assert container["command"] == ["python3", "scripts/collector_controller.py"]
     assert container["args"] == [
         "--plan", "/etc/troshka-maintenance/plan.json", "--state-dir",

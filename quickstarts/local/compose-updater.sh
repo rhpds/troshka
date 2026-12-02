@@ -19,7 +19,7 @@ UPDATE_STATUS="${UPDATER_DIR}/update-status"
 POLL_INTERVAL="${TROSHKA_COMPOSE_UPDATER_POLL:-30}"
 
 REGISTRY="${TROSHKA_REGISTRY:-quay.io}"
-REPO="${TROSHKA_REPO:-redhat-gpte}"
+REPO="${TROSHKA_REPO:-rhpds}"
 
 detect_compose() {
   if command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then

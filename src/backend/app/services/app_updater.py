@@ -160,7 +160,7 @@ def _registry() -> str:
 
 
 def _repo() -> str:
-    return str(_au("repo", "redhat-gpte") or "redhat-gpte")
+    return str(_au("repo", "rhpds") or "rhpds")
 
 
 def _tag() -> str:
@@ -832,7 +832,7 @@ def _rolling_image_ref(suffix: str) -> str:
 def image_ref(suffix: str) -> str:
     """Full image reference for a troshka component at the configured deploy tag.
 
-    Uses ``app_update`` registry/repo/tag (e.g. quay.io/redhat-gpte/<suffix>:
+    Uses ``app_update`` registry/repo/tag (e.g. quay.io/rhpds/<suffix>:
     production) so runtime-built pod specs match what the operator deploys,
     instead of hardcoding a tag that may not exist in the registry."""
     return f"{_registry()}/{_repo()}/{suffix}:{_tag()}"

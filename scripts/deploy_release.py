@@ -9,7 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-REGISTRY = "quay.io/redhat-gpte/troshka-"
+REGISTRY = "quay.io/rhpds/troshka-"
 IMAGES = (
     "backend",
     "frontend",

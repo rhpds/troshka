@@ -389,9 +389,32 @@ ansible-playbook deploy/ansible/pkg-repo.yaml \
 Extracts RHEL `BaseOS`/`AppStream` from the central-S4 DVD ISO onto a PVC and serves them via nginx + basic auth. Backend host provisioning reads `ocpvirt.pkg_repo` from config (provider overrides optional). Full design: [`ocpvirt-package-repo.md`](ocpvirt-package-repo.md).
 ### Container Images
 - Built by GitHub Actions on push to `main` or version tags
-- Images at `quay.io/redhat-gpte/troshka-{backend,frontend,operator,dnsmasq,gateway,tools,bmc,vnc-proxy,ops-pod}`
+- Images at `quay.io/rhpds/troshka-{backend,frontend,operator,dnsmasq,gateway,tools,bmc,vnc-proxy,ops-pod}`
 - Containerfiles in `deploy/containerfiles/` (backend, frontend) and `src/operator/images/` (operator components)
 - `ops-pod` is the multi-cluster OCP bastionless install execution-environment (EE): `oc`/`openshift-install` + `ansible-core`/`ansible-navigator` + the `troshka.cloud` collection + Redfish/`curl` tooling. Built in the `build-operator` job (`--build-arg OCP_VERSION=<x.y.z>` to pin). Backend resolves the ref from config `ocp.ops_pod_image`. See `src/operator/images/ops-pod/README.md`.
+
+### Registry org move (`redhat-gpte` → `rhpds`)
+
+Images are published under `quay.io/rhpds` as of December 2026. Existing tags in
+`quay.io/redhat-gpte` are not rewritten, so copy them before flipping a running
+cluster:
+
+```bash
+for img in backend frontend operator dnsmasq gateway tools bmc vnc-proxy ops-pod terminal; do
+  skopeo copy --all \
+    docker://quay.io/redhat-gpte/troshka-$img:production \
+    docker://quay.io/rhpds/troshka-$img:production
+done
+```
+
+Order matters: `operator_updater` and `app_updater` poll the registry for digests
+using `app_update.repo` / `IMAGE`; if the new org is empty they report stale
+digests and the apply-update action cannot roll forward. The operator and stored
+initialization evidence still accept pre-move `quay.io/redhat-gpte/troshka-*`
+refs (same component and tag), so custody and restart verification keep working
+for objects created before the move. Set the GitHub Actions `QUAY_USERNAME` /
+`QUAY_PASSWORD` secrets to a robot account with push access to the `rhpds` org,
+and update any cluster pull secrets or Argo CD image lists that named the old org.
 
 ## App Update Notification
 
@@ -406,7 +429,7 @@ Resolved once at startup by `resolve_mode()`. Config `mode: auto` (default) auto
 app_update:
   mode: auto          # auto | dev | image | disabled
   registry: quay.io
-  repo: redhat-gpte
+  repo: rhpds
   tag: production      # fallback comparison tag; the tag is normally auto-detected per component from the running Deployment's image (e.g. latest for dedicated CI), and this value is used only when detection fails or the image has no tag
   poll_interval: 300
 ```

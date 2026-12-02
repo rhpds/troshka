@@ -46,7 +46,7 @@ auth:
 app_update:
   mode: auto          # auto | dev | image | disabled
   registry: quay.io
-  repo: redhat-gpte
+  repo: rhpds
   tag: production
   poll_interval: 300
 
@@ -106,7 +106,7 @@ ocpvirt:
 ocp:
   install_via_default: "pod"
   install_via_pod: false
-  ops_pod_image: "quay.io/redhat-gpte/troshka-ops-pod:latest"
+  ops_pod_image: "quay.io/rhpds/troshka-ops-pod:latest"
 
 # Workloads subsystem: repo cache + default git refs.
 #   cache_root: base dir for the agnosticv working copy, bare mirrors, worktrees.

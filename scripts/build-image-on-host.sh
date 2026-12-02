@@ -21,7 +21,7 @@
 #   scripts/build-image-on-host.sh \
 #       --host c73f2e79 \
 #       --context src/operator/images/terminal \
-#       --tag quay.io/redhat-gpte/troshka-terminal:latest \
+#       --tag quay.io/rhpds/troshka-terminal:latest \
 #       --build-arg OCP_VERSION=stable --push
 #
 set -euo pipefail
