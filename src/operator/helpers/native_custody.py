@@ -6,6 +6,26 @@ The normal managed admission profile never opts in to this compatibility path.
 
 from copy import deepcopy
 
+# Troshka images lived at quay.io/redhat-gpte until the move to quay.io/rhpds.
+# Both orgs stay recognized so workloads created before the move remain inside
+# this fail-closed custody gate instead of being treated as foreign.
+_TROSHKA_IMAGE_ORGS = ("quay.io/rhpds/", "quay.io/redhat-gpte/")
+_HISTORICAL_HELPER_COMPONENTS = {"troshka-tools", "troshka-gateway"}
+
+
+def troshka_image(image, component):
+    """True when *image* is Troshka's *component* from either registry org."""
+    return any(image.startswith(f"{org}{component}:") for org in _TROSHKA_IMAGE_ORGS)
+
+
+def canonical_repository(image):
+    """Repository name with the registry org normalized, so cross-org refs match."""
+    repository = image.split(":", 1)[0]
+    for org in _TROSHKA_IMAGE_ORGS:
+        if repository.startswith(org):
+            return repository[len(org):]
+    return repository
+
 
 def identity(value):
     from helpers.managed_power import digest
@@ -139,7 +159,7 @@ def writer_container(container, runner, pid):
     if runner:
         return image.startswith("quay.io/agnosticd/ee-multicloud:") and not container.get("env") and "ansible-playbook main.yml" in command[2]
     env = {e.get("name"): e.get("value") for e in container.get("env", [])}
-    return image.startswith("quay.io/redhat-gpte/troshka-ops-pod:") and env.get("TROSHKA_PROJECT_ID") == pid and set(env) <= {"TROSHKA_API_URL", "TROSHKA_API_KEY", "TROSHKA_PROJECT_ID", "OCP_VERSION", "TROSHKA_FRESH_INSTALL_LOG"} and "openshift-install" in command[2]
+    return troshka_image(image, "troshka-ops-pod") and env.get("TROSHKA_PROJECT_ID") == pid and set(env) <= {"TROSHKA_API_URL", "TROSHKA_API_KEY", "TROSHKA_PROJECT_ID", "OCP_VERSION", "TROSHKA_FRESH_INSTALL_LOG"} and "openshift-install" in command[2]
 
 
 def writer_networks(value, root):
@@ -658,8 +678,8 @@ def bmc_shape(value, root, by_uid):
     ns = root["metadata"]["namespace"]
     actual = value.get("spec", {}).get("template", {}).get("spec", {})
     containers = actual.get("containers", [])
-    if len(containers) != 1 or not containers[0].get("image", "").startswith(
-        "quay.io/redhat-gpte/troshka-bmc:"
+    if len(containers) != 1 or not troshka_image(
+        containers[0].get("image", ""), "troshka-bmc"
     ):
         return False
     # A Deployment created before domain UUID discovery legitimately keeps the
@@ -820,15 +840,32 @@ def verify_ceph_deployments(ceph, rows, by_uid):
         )
 
 
+def image_tag(image):
+    """Tag or digest portion of an image ref (empty when untagged)."""
+    if "@" in image:
+        return "digest:" + image.split("@", 1)[1]
+    return image.rsplit(":", 1)[1] if ":" in image else ""
+
+
 def historical_helper_images(expected, actual):
-    """Historical Troshka image tags may differ; every other field stays exact."""
-    repositories = {"quay.io/redhat-gpte/troshka-tools", "quay.io/redhat-gpte/troshka-gateway"}
+    """Historical Troshka image refs may differ from the current defaults.
+
+    Any Troshka component may resolve from the pre-move registry org when its tag
+    is unchanged; the tools/gateway helpers additionally tolerate legacy tag
+    drift. The component name must always still match, so a tools container can
+    never be satisfied by a gateway image (or vice versa).
+    """
     for field in ("containers", "initContainers"):
         live = {c.get("name"): c for c in actual.get(field, [])}
         for container in expected.get(field, []):
-            repository = container.get("image", "").split(":", 1)[0]
             image = live.get(container["name"], {}).get("image", "")
-            if repository in repositories and image.startswith(repository + ":"):
+            expected_image = container.get("image", "")
+            component = canonical_repository(expected_image)
+            if not image or canonical_repository(image) != component:
+                continue
+            if image_tag(image) == image_tag(expected_image) or (
+                component in _HISTORICAL_HELPER_COMPONENTS and ":" in image
+            ):
                 container["image"] = image
 
 

@@ -137,7 +137,7 @@ def test_ops_pod_image_default_points_at_configured_registry():
 
     assert (
         ops_pod_scaffold._OPS_POD_IMAGE_DEFAULT
-        == "quay.io/redhat-gpte/troshka-ops-pod:latest"
+        == "quay.io/rhpds/troshka-ops-pod:latest"
     )
 
 

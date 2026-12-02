@@ -3,7 +3,7 @@ import os
 from helpers.k8s import owner_ref
 
 _IMAGE_TAG = os.environ.get("IMAGE_TAG", "latest")
-VNC_PROXY_IMAGE = f"quay.io/redhat-gpte/troshka-vnc-proxy:{_IMAGE_TAG}"
+VNC_PROXY_IMAGE = f"quay.io/rhpds/troshka-vnc-proxy:{_IMAGE_TAG}"
 
 
 def build_vnc_rbac(namespace):

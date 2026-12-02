@@ -11,7 +11,7 @@
 #       [--no-push] [name ...]
 #
 #   --host <id>       host id prefix (see scripts/host-ssh.sh --list)   [required]
-#   --registry <r>    registry/org prefix   [default quay.io/redhat-gpte]
+#   --registry <r>    registry/org prefix   [default quay.io/rhpds]
 #   --tag <t>         image tag             [default latest]
 #   --no-push         build only, do not push
 #   name ...          build only these images (short name ok, e.g. "terminal
@@ -43,7 +43,7 @@ IMAGES=(
 )
 
 HOST=""
-REGISTRY="quay.io/redhat-gpte"
+REGISTRY="quay.io/rhpds"
 TAG="latest"
 PUSH=true
 ONLY=()

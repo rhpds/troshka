@@ -24,7 +24,7 @@ def test_read_deployment_info_ready():
     mock_dep.status.updated_replicas = 1
     mock_dep.status.ready_replicas = 1
     mock_dep.spec.template.spec.containers = [
-        MagicMock(image="quay.io/redhat-gpte/troshka-operator:v2.5.0")
+        MagicMock(image="quay.io/rhpds/troshka-operator:v2.5.0")
     ]
     apps_api.read_namespaced_deployment.return_value = mock_dep
 
@@ -61,7 +61,7 @@ def test_read_deployment_info_rolling_out():
     mock_dep.status.updated_replicas = 1  # Not all updated
     mock_dep.status.ready_replicas = 1  # Not all ready
     mock_dep.spec.template.spec.containers = [
-        MagicMock(image="quay.io/redhat-gpte/troshka-operator:latest")
+        MagicMock(image="quay.io/rhpds/troshka-operator:latest")
     ]
     apps_api.read_namespaced_deployment.return_value = mock_dep
 
@@ -81,7 +81,7 @@ def test_read_deployment_info_no_tag_in_image():
     mock_dep.status.updated_replicas = 1
     mock_dep.status.ready_replicas = 1
     mock_dep.spec.template.spec.containers = [
-        MagicMock(image="quay.io/redhat-gpte/troshka-operator")  # No tag
+        MagicMock(image="quay.io/rhpds/troshka-operator")  # No tag
     ]
     apps_api.read_namespaced_deployment.return_value = mock_dep
 
@@ -102,7 +102,7 @@ def test_read_pod_digest_found():
     mock_cs.ready = True
     mock_cs.started = True
     mock_cs.image_id = (
-        "quay.io/redhat-gpte/troshka-operator"
+        "quay.io/rhpds/troshka-operator"
         "@sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
     )
 

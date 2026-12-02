@@ -106,7 +106,7 @@ Tier-2 tests deploy real OCP clusters and require:
 
 2. **For troshkad host:** The host must have network connectivity to the internet (or a configured pull-through registry) and must be able to reach the agent ISO served by the ops pod and the Redfish BMC virtual media endpoint.
 
-3. **For KubeVirt host:** The cluster must have container-image pull permissions for the EE image (`quay.io/redhat-gpte/troshka-ops-pod:latest`) and network connectivity for the pod to reach the agent ISO and BMC endpoints.
+3. **For KubeVirt host:** The cluster must have container-image pull permissions for the EE image (`quay.io/rhpds/troshka-ops-pod:latest`) and network connectivity for the pod to reach the agent ISO and BMC endpoints.
 
 ## Runtimes
 

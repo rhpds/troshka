@@ -18,7 +18,7 @@ from app.models.provider import Provider
 from app.services.providers import kubevirt
 from tests.conftest import TestSession
 
-IMAGE = "quay.io/redhat-gpte/troshka-operator:v2026.11.13-123456"
+IMAGE = "quay.io/rhpds/troshka-operator:v2026.11.13-123456"
 
 
 @pytest.fixture

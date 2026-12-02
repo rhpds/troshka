@@ -19,7 +19,7 @@ spec:
       serviceAccountName: troshka-operator
       containers:
         - name: operator
-          image: quay.io/redhat-gpte/troshka-operator:production
+          image: quay.io/rhpds/troshka-operator:production
           imagePullPolicy: Always
           command: ["kopf", "run", "main.py", "--verbose", "--all-namespaces", "--standalone"]
           env:

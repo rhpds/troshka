@@ -99,8 +99,8 @@ def test_build_compose_snapshot(monkeypatch, tmp_path):
         app_updater,
         "_fetch_registry_digest",
         lambda image, tag: {
-            "redhat-gpte/troshka-backend": "sha256:ccc",
-            "redhat-gpte/troshka-frontend": "sha256:bbb",
+            "rhpds/troshka-backend": "sha256:ccc",
+            "rhpds/troshka-frontend": "sha256:bbb",
         }.get(image),
     )
     snap = app_updater._build_compose_snapshot()
@@ -217,13 +217,11 @@ def test_build_image_snapshot_missing_digest_not_flagged(monkeypatch):
 
 def test_extract_tag_from_ref_cases():
     assert (
-        app_updater._extract_tag_from_ref("quay.io/redhat-gpte/troshka-backend:latest")
+        app_updater._extract_tag_from_ref("quay.io/rhpds/troshka-backend:latest")
         == "latest"
     )
     assert (
-        app_updater._extract_tag_from_ref(
-            "quay.io/redhat-gpte/troshka-backend:production"
-        )
+        app_updater._extract_tag_from_ref("quay.io/rhpds/troshka-backend:production")
         == "production"
     )
     # Registry port colon must not be mistaken for a tag.
@@ -239,7 +237,7 @@ def test_extract_tag_from_ref_cases():
 
 def test_read_deployment_tag_parses_latest(monkeypatch):
     class _Container:
-        image = "quay.io/redhat-gpte/troshka-backend:latest"
+        image = "quay.io/rhpds/troshka-backend:latest"
 
     class _PodSpec:
         containers = [_Container()]
@@ -361,9 +359,7 @@ def test_fetch_registry_digest_none_when_header_missing(monkeypatch):
     monkeypatch.setattr(
         app_updater.urllib.request, "urlopen", lambda req, timeout=15: _FakeResp()
     )
-    result = app_updater._fetch_registry_digest(
-        "redhat-gpte/troshka-backend", "production"
-    )
+    result = app_updater._fetch_registry_digest("rhpds/troshka-backend", "production")
     assert result is None
 
 
@@ -426,7 +422,7 @@ def test_config_accessors_tolerate_missing_block(monkeypatch):
     monkeypatch.setattr(app_updater.config, "get", lambda k, d=None: d)
     assert app_updater._configured_mode() == "auto"
     assert app_updater._registry() == "quay.io"
-    assert app_updater._repo() == "redhat-gpte"
+    assert app_updater._repo() == "rhpds"
     assert app_updater._tag() == "production"
     assert app_updater._poll_interval() == 300
 

@@ -6,11 +6,11 @@ namespace:
   name: troshka-dev
 backend:
   image:
-    repository: quay.io/redhat-gpte/troshka-backend
+    repository: quay.io/rhpds/troshka-backend
     tag: latest
 frontend:
   image:
-    repository: quay.io/redhat-gpte/troshka-frontend
+    repository: quay.io/rhpds/troshka-frontend
     tag: latest
 route:
   host: troshka.apps.ocpvdev01.dal13.infra.demo.redhat.com

@@ -164,7 +164,7 @@ CI (`.github/workflows/build-images.yml`) builds/pushes all images on push to `m
 # one image (streams context over SSH, builds with sudo podman, optional push)
 ./scripts/build-image-on-host.sh --host <id> \
   --context src/operator/images/terminal \
-  --tag quay.io/redhat-gpte/troshka-terminal:latest \
+  --tag quay.io/rhpds/troshka-terminal:latest \
   --build-arg OCP_VERSION=stable --push
 
 # all images (or a subset by short name)

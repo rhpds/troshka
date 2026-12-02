@@ -20,7 +20,7 @@ jobs:
 
       - name: Promote images to production
         run: |
-          REGISTRY="quay.io/redhat-gpte"
+          REGISTRY="quay.io/rhpds"
           SOURCE="${{ github.event.inputs.source_tag || 'latest' }}"
           TARGET="production"
           IMAGES=(

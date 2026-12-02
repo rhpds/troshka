@@ -311,7 +311,7 @@ cannot silently authorize overage. Synthetic transport tests prove integration,
 not live deployment acceptance or a physical upper bound.
 
 The profile's required `vnc_image` is a named version tag in
-`quay.io/redhat-gpte/troshka-vnc-proxy:v...`; `latest`, digest references and other
+`quay.io/rhpds/troshka-vnc-proxy:v...`; `latest`, digest references and other
 repositories reject. The operator must verify the chosen tag exists before
 authorizing it. `validation_reference`, `validation_sha256` and
 `bound_justification` record the reviewed installation evidence, explicit policy

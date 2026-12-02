@@ -167,7 +167,7 @@ def writer_fixture(runner=False):
     name = "workload-runner" if runner else "troshka-12345678-ops"
     pod = resource("Pod", name, spec={
         "serviceAccountName": "troshka-network", "restartPolicy": "Never" if runner else "Always",
-        "containers": [{"name": "ops", "image": "quay.io/agnosticd/ee-multicloud:chained-latest" if runner else "quay.io/redhat-gpte/troshka-ops-pod:latest", "imagePullPolicy": "Always", "command": ["bash", "-lc", "ansible-playbook main.yml" if runner else "openshift-install"], "env": [] if runner else [{"name": "TROSHKA_PROJECT_ID", "value": "12345678-project"}], "securityContext": {"privileged": True, "capabilities": {"add": ["NET_ADMIN", "NET_RAW"]}}, "resources": {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"cpu": "2", "memory": "4Gi"}}, "volumeMounts": [{"name": "ops-workdir", "mountPath": "/workdir"}, {"name": "ops-config", "mountPath": "/workdir/config", "subPath": "workdir_config", "readOnly": True}]}],
+        "containers": [{"name": "ops", "image": "quay.io/agnosticd/ee-multicloud:chained-latest" if runner else "quay.io/rhpds/troshka-ops-pod:latest", "imagePullPolicy": "Always", "command": ["bash", "-lc", "ansible-playbook main.yml" if runner else "openshift-install"], "env": [] if runner else [{"name": "TROSHKA_PROJECT_ID", "value": "12345678-project"}], "securityContext": {"privileged": True, "capabilities": {"add": ["NET_ADMIN", "NET_RAW"]}}, "resources": {"requests": {"cpu": "500m", "memory": "2Gi"}, "limits": {"cpu": "2", "memory": "4Gi"}}, "volumeMounts": [{"name": "ops-workdir", "mountPath": "/workdir"}, {"name": "ops-config", "mountPath": "/workdir/config", "subPath": "workdir_config", "readOnly": True}]}],
         "volumes": [{"name": "ops-workdir", "emptyDir": {}}, {"name": "ops-config", "secret": {"secretName": name + "-config"}}],
     })
     pod["metadata"].update(labels={"app": "troshka-ops-pod", "troshka-project": "12345678"}, annotations={"k8s.v1.cni.cncf.io/networks": ""})
@@ -292,15 +292,49 @@ def test_showroom_flag_is_cleanup_only_and_still_uses_container_profile():
 
 
 def test_historical_helper_tags_and_capability_order_do_not_allow_command_drift():
-    expected = {"containers": [{"name": "helper", "image": "quay.io/redhat-gpte/troshka-gateway:latest", "command": ["setup"], "securityContext": {"capabilities": {"add": ["SETUID", "SETGID"]}}}]}
+    expected = {"containers": [{"name": "helper", "image": "quay.io/rhpds/troshka-gateway:latest", "command": ["setup"], "securityContext": {"capabilities": {"add": ["SETUID", "SETGID"]}}}]}
     actual = deepcopy(expected)
-    actual["containers"][0]["image"] = "quay.io/redhat-gpte/troshka-gateway:production"
+    actual["containers"][0]["image"] = "quay.io/rhpds/troshka-gateway:production"
     actual["containers"][0]["securityContext"]["capabilities"]["add"].reverse()
     assert custody.container_spec_matches(expected, actual)
     actual["containers"][0]["command"] = ["foreign"]
     assert not custody.container_spec_matches(expected, actual)
     actual = deepcopy(expected)
     actual["containers"][0]["image"] = "quay.io/foreign/gateway:production"
+    assert not custody.container_spec_matches(expected, actual)
+
+
+def test_registry_org_move_keeps_prior_org_inside_custody():
+    """Workloads created under quay.io/redhat-gpte stay owned after the rhpds move."""
+    assert custody.troshka_image("quay.io/rhpds/troshka-ops-pod:latest", "troshka-ops-pod")
+    assert custody.troshka_image("quay.io/redhat-gpte/troshka-ops-pod:latest", "troshka-ops-pod")
+    assert not custody.troshka_image("quay.io/foreign/troshka-ops-pod:latest", "troshka-ops-pod")
+    expected = {"containers": [{"name": "helper", "image": "quay.io/rhpds/troshka-tools:latest"}]}
+    actual = {"containers": [{"name": "helper", "image": "quay.io/redhat-gpte/troshka-tools:production"}]}
+    assert custody.container_spec_matches(expected, actual)
+    # A different component must never satisfy the drift tolerance.
+    actual["containers"][0]["image"] = "quay.io/redhat-gpte/troshka-gateway:production"
+    assert not custody.container_spec_matches(expected, actual)
+
+
+def test_writer_attested_under_prior_registry_org_is_still_owned():
+    root, pod, secret, index = writer_fixture()
+    pod["spec"]["containers"][0]["image"] = "quay.io/redhat-gpte/troshka-ops-pod:latest"
+    attest(root, [pod, secret])  # receipt pinned to the pre-move image ref
+    power.verify_chain(pod, root, index)
+    pod["spec"]["containers"][0]["image"] = "quay.io/foreign/troshka-ops-pod:latest"
+    with pytest.raises(power.ManagedPowerError):
+        power.verify_chain(pod, root, index)
+
+
+def test_ops_pod_org_move_keeps_same_tag_but_rejects_tag_and_foreign_org():
+    expected = {"containers": [{"name": "ops", "image": "quay.io/rhpds/troshka-ops-pod:v2026.12.1"}]}
+    actual = deepcopy(expected)
+    actual["containers"][0]["image"] = "quay.io/redhat-gpte/troshka-ops-pod:v2026.12.1"
+    assert custody.container_spec_matches(expected, actual)
+    actual["containers"][0]["image"] = "quay.io/redhat-gpte/troshka-ops-pod:latest"
+    assert not custody.container_spec_matches(expected, actual)
+    actual["containers"][0]["image"] = "quay.io/foreign/troshka-ops-pod:v2026.12.1"
     assert not custody.container_spec_matches(expected, actual)
 
 

@@ -17,9 +17,9 @@ CRD_VERSION = "v1alpha1"
 _APPS_API_VERSION = "apps/v1"
 _NET_ANNOTATION_KEY = "k8s.v1.cni.cncf.io/networks"
 _IMAGE_TAG = os.environ.get("IMAGE_TAG", "latest")
-TOOLS_IMAGE = f"quay.io/redhat-gpte/troshka-tools:{_IMAGE_TAG}"
-DNSMASQ_IMAGE = f"quay.io/redhat-gpte/troshka-dnsmasq:{_IMAGE_TAG}"
-GATEWAY_IMAGE = f"quay.io/redhat-gpte/troshka-gateway:{_IMAGE_TAG}"
+TOOLS_IMAGE = f"quay.io/rhpds/troshka-tools:{_IMAGE_TAG}"
+DNSMASQ_IMAGE = f"quay.io/rhpds/troshka-dnsmasq:{_IMAGE_TAG}"
+GATEWAY_IMAGE = f"quay.io/rhpds/troshka-gateway:{_IMAGE_TAG}"
 
 # Public DNS fallback when the project has no dedicated nameserver IP.
 _DEFAULT_DNS_IP = "8.8.8.8"  # NOSONAR — public DNS fallback

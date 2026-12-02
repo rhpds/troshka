@@ -12,8 +12,17 @@ These summaries describe work recorded in Git, not deployment verification or
 an exhaustive list of every fix. Exact release tags and all 3,053 historical
 commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
-## December 2026 — ocpvirt TPM boot fix
+## December 2026 — Registry move and ocpvirt TPM boot fix
 
+- Container images now publish to `quay.io/rhpds/troshka-*` instead of
+  `quay.io/redhat-gpte/troshka-*`. CI build/promote, Helm/Compose/Kustomize
+  values, Ansible inventory, Argo CD image lists, release tooling, and runtime
+  image defaults all point at the new org; `app_update.repo` defaults to
+  `rhpds`. The operator and stored initialization evidence still recognize
+  `quay.io/redhat-gpte/troshka-*` so workloads created before the move remain
+  inside the fail-closed custody gates (same component and tag; no new
+  privileges) and old evidence re-validates. Images must exist in the new org
+  before flipping a running cluster; see `docs/dev/deployment.md`.
 - Project VMs: troshkad now passes `--tpm none` to `virt-install` unless a TPM
   is explicitly requested. Recent `virt-install` releases auto-add a `tpm-crb`
   device to UEFI guests; on hosts whose swtpm SELinux policy is missing or

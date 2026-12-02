@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-SEED_IMAGE="${1:-quay.io/redhat-gpte/sno-seed:4.22}"
+SEED_IMAGE="${1:-quay.io/rhpds/sno-seed:4.22}"
 SEED_AUTH_FILE="${2:-/home/cloud-user/.docker/config.json}"
 KUBECONFIG="/home/cloud-user/ocp-install/auth/kubeconfig"
 

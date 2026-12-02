@@ -81,7 +81,7 @@ annotations:
 spec:
   containers:
   - name: exec
-    image: quay.io/redhat-gpte/troshka-tools:latest
+    image: quay.io/rhpds/troshka-tools:latest
     command: ["sleep", "infinity"]
 ```
 
