@@ -201,6 +201,15 @@ stop, preserve current evidence and design a forward repair instead. Downgrading
 the default-only Alembic revision does not reverse the conversion and must not be
 treated as data rollback.
 
+## Post-conversion membership corrections
+
+A user who remained unassigned after conversion and later needs retroactive
+attribution cannot use the normal assignment endpoint while they have live
+resources. Use the attested
+[unassigned work adoption](unassigned-work-adoption.md) procedure with a fenced
+dry run, reviewed inventory digest and audit reason. It fills only absent source
+attribution and never rewrites owner documents or pre-era history.
+
 ## Disposable rehearsal
 
 The supplied runner targets only the isolated local database

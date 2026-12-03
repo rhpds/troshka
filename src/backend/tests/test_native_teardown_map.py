@@ -145,3 +145,46 @@ def test_shared_images_never_become_private(monkeypatch):
     sealed = teardown.seal(SimpleNamespace(), API(), work)
     assert sealed.liabilities.shared_images == [shared]
     assert shared not in sealed.liabilities.private_images
+
+
+def test_stale_pending_claims_reobserve_the_live_namespace(monkeypatch):
+    key = ImageKey(ceph_fsid="fsid", pool_id=1, rbd_namespace="", image_id="csi-vol-1")
+    root = ProjectRoot(
+        project_id=uuid4(),
+        cluster_key="c",
+        namespace="ns",
+        namespace_uid="u",
+        project_cr_uid="r",
+    )
+    binding = VolumeBinding(
+        root=root,
+        pvc_uid="pvc",
+        pv_uid="pv",
+        csi_driver="rbd.csi.ceph.com",
+        volume_handle="handle",
+        image_key=key,
+    )
+    work = _work(
+        StorageLiabilities(
+            bindings=[binding],
+            private_images=[key],
+            unresolved=["pending_pvc:gone", "storage_coverage_incomplete"],
+        ),
+        root=root,
+    )
+
+    class API:
+        def rows(self, kind, namespace):
+            return []
+
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+    sealed = teardown.seal(SimpleNamespace(), API(), work)
+    assert sealed.liabilities.unresolved == []
+    assert teardown.map_sealed(sealed)
