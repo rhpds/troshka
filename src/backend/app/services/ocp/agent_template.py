@@ -2579,6 +2579,14 @@ def _serve_iso_cmd(
 # agent ISO (~1.4GB) synchronously before returning, and --max-time 15 left
 # the install hung/failed mid-mount with CDROM half-attached.
 _REDFISH_CURL = "curl -s --connect-timeout 5 --max-time 15"
+# The BootSourceOverride PATCH is not a cheap status call: the operator
+# applies it by patching the VM boot order and deleting the running VMI, and
+# the BMC blocks on that command for up to 60s before answering. The 15s
+# client timeout above aborted the whole multi-node install after the first
+# BMC — the EXIT trap then killed the ISO HTTP server, so no other node ever
+# got media and the one that did fell through to the UEFI shell.
+_REDFISH_CURL_BOOT = "curl -s -f --connect-timeout 5 --max-time 240"
+_BOOT_OVERRIDE_ATTEMPTS = 3
 _REDFISH_CURL_INSERT = "curl -s --connect-timeout 5 --max-time 900"
 # After InsertMedia POST (success or curl flake), poll Inserted this long
 # before failing hard. Covers nested CI where sushy finishes attach after
@@ -2594,7 +2602,9 @@ def _redfish_insert_media_cmd(indent: str, bmc_ips_str: str) -> str:
     b4 = indent + "    "
     c = _REDFISH_CURL
     c_ins = _REDFISH_CURL_INSERT
+    c_boot = _REDFISH_CURL_BOOT
     return (
+        f'{b}BOOT_FAILED=""\n'
         f"{b}for BMC_IP in {bmc_ips_str}; do\n"
         f'{b2}echo "Mounting ISO on BMC $BMC_IP..."\n'
         f"{b2}# Get system UUID from sushy. Retry until the BMC answers: the BMC\n"
@@ -2653,9 +2663,29 @@ def _redfish_insert_media_cmd(indent: str, bmc_ips_str: str) -> str:
         f"{b2}# _start_disk_write_eject_watch_cmd) — otherwise the post-disk guest\n"
         f"{b2}# reboot re-enters the agent ISO. Final eject after install-complete\n"
         f"{b2}# remains as a safety net.\n"
-        f'{b2}{c} -u admin:$BMC_PASS -X PATCH "http://${{BMC_IP}}:8000/redfish/v1/Systems/${{SYS_ID}}" \\\n'
-        f"{b4}-H 'Content-Type: application/json' \\\n"
-        f'{b4}-d "{{\\"Boot\\": {{\\"BootSourceOverrideEnabled\\": \\"Continuous\\", \\"BootSourceOverrideTarget\\": \\"Cd\\"}}}}" >/dev/null\n'
+        f"{b2}# Long timeout + bounded retry: a slow/rejected boot command must\n"
+        f"{b2}# never abort the loop for the remaining nodes.\n"
+        f'{b2}BOOT_OK=""\n'
+        f"{b2}for _boot_try in $(seq 1 {_BOOT_OVERRIDE_ATTEMPTS}); do\n"
+        f"{b4}set +e\n"
+        f'{b4}{c_boot} -u admin:$BMC_PASS -X PATCH "http://${{BMC_IP}}:8000/redfish/v1/Systems/${{SYS_ID}}" \\\n'
+        f"{b4}  -H 'Content-Type: application/json' \\\n"
+        f'{b4}  -d "{{\\"Boot\\": {{\\"BootSourceOverrideEnabled\\": \\"Continuous\\", \\"BootSourceOverrideTarget\\": \\"Cd\\"}}}}" >/dev/null\n'
+        f"{b4}_boot_rc=$?\n"
+        f"{b4}set -e\n"
+        f'{b4}if [ "$_boot_rc" = "0" ]; then BOOT_OK=1; break; fi\n'
+        f"{b4}# curl 22 = the BMC answered with an HTTP error status. A retry\n"
+        f"{b4}# cannot fix that (e.g. the boot command was rejected); fail fast\n"
+        f"{b4}# with a reason the monitor can report instead of a generic error.\n"
+        f'{b4}if [ "$_boot_rc" = "22" ]; then echo "  ERROR: boot override rejected on $BMC_IP"; break; fi\n'
+        f'{b4}echo "  WARNING: boot override PATCH rc=$_boot_rc on $BMC_IP (attempt $_boot_try/{_BOOT_OVERRIDE_ATTEMPTS})"\n'
+        f"{b4}sleep 5\n"
+        f"{b2}done\n"
+        f'{b2}if [ -z "$BOOT_OK" ]; then\n'
+        f'{b4}echo "ERROR: boot override failed on $BMC_IP"\n'
+        f'{b4}BOOT_FAILED="$BOOT_FAILED $BMC_IP"\n'
+        f"{b4}continue\n"
+        f"{b2}fi\n"
         f"{b2}# Power on from ISO when off; reboot when already running (ForceRestart\n"
         f"{b2}# is a no-op on a shut-off libvirt domain).\n"
         f'{b2}POWER=$({c} -u admin:$BMC_PASS "http://${{BMC_IP}}:8000/redfish/v1/Systems/${{SYS_ID}}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('
@@ -2673,6 +2703,10 @@ def _redfish_insert_media_cmd(indent: str, bmc_ips_str: str) -> str:
         f'{b4}-d "{{\\"ResetType\\": \\"${{RESET}}\\"}}" || true\n'
         f'{b2}echo "Booted $BMC_IP from ISO (ResetType=$RESET, was $POWER)"\n'
         f"{b}done\n"
+        f'{b}if [ -n "$BOOT_FAILED" ]; then\n'
+        f'{b2}echo "ERROR: boot from ISO failed on nodes:$BOOT_FAILED"\n'
+        f"{b2}exit 1\n"
+        f"{b}fi\n"
     )
 
 

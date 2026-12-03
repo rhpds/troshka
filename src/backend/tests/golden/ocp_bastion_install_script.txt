@@ -106,6 +106,7 @@
       exit 1
     fi
     
+    BOOT_FAILED=""
     for BMC_IP in 192.168.100.10 192.168.100.11; do
       echo "Mounting ISO on BMC $BMC_IP..."
       # Get system UUID from sushy. Retry until the BMC answers: the BMC
@@ -164,9 +165,29 @@
       # _start_disk_write_eject_watch_cmd) — otherwise the post-disk guest
       # reboot re-enters the agent ISO. Final eject after install-complete
       # remains as a safety net.
-      curl -s --connect-timeout 5 --max-time 15 -u admin:$BMC_PASS -X PATCH "http://${BMC_IP}:8000/redfish/v1/Systems/${SYS_ID}" \
-        -H 'Content-Type: application/json' \
-        -d "{\"Boot\": {\"BootSourceOverrideEnabled\": \"Continuous\", \"BootSourceOverrideTarget\": \"Cd\"}}" >/dev/null
+      # Long timeout + bounded retry: a slow/rejected boot command must
+      # never abort the loop for the remaining nodes.
+      BOOT_OK=""
+      for _boot_try in $(seq 1 3); do
+        set +e
+        curl -s -f --connect-timeout 5 --max-time 240 -u admin:$BMC_PASS -X PATCH "http://${BMC_IP}:8000/redfish/v1/Systems/${SYS_ID}" \
+          -H 'Content-Type: application/json' \
+          -d "{\"Boot\": {\"BootSourceOverrideEnabled\": \"Continuous\", \"BootSourceOverrideTarget\": \"Cd\"}}" >/dev/null
+        _boot_rc=$?
+        set -e
+        if [ "$_boot_rc" = "0" ]; then BOOT_OK=1; break; fi
+        # curl 22 = the BMC answered with an HTTP error status. A retry
+        # cannot fix that (e.g. the boot command was rejected); fail fast
+        # with a reason the monitor can report instead of a generic error.
+        if [ "$_boot_rc" = "22" ]; then echo "  ERROR: boot override rejected on $BMC_IP"; break; fi
+        echo "  WARNING: boot override PATCH rc=$_boot_rc on $BMC_IP (attempt $_boot_try/3)"
+        sleep 5
+      done
+      if [ -z "$BOOT_OK" ]; then
+        echo "ERROR: boot override failed on $BMC_IP"
+        BOOT_FAILED="$BOOT_FAILED $BMC_IP"
+        continue
+      fi
       # Power on from ISO when off; reboot when already running (ForceRestart
       # is a no-op on a shut-off libvirt domain).
       POWER=$(curl -s --connect-timeout 5 --max-time 15 -u admin:$BMC_PASS "http://${BMC_IP}:8000/redfish/v1/Systems/${SYS_ID}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('PowerState',''))" 2>/dev/null || echo "")
@@ -176,6 +197,10 @@
         -d "{\"ResetType\": \"${RESET}\"}" || true
       echo "Booted $BMC_IP from ISO (ResetType=$RESET, was $POWER)"
     done
+    if [ -n "$BOOT_FAILED" ]; then
+      echo "ERROR: boot from ISO failed on nodes:$BOOT_FAILED"
+      exit 1
+    fi
     
     
     echo 'Waiting for cluster installation to complete...'

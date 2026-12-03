@@ -334,6 +334,17 @@ def test_redfish_insert_media_retries_bmc_readiness():
     assert "Continuous" in cmd
     # A BMC that never becomes ready is skipped, not fatal.
     assert "continue" in cmd
+    # The BootSourceOverride PATCH blocks on the operator's boot command (60s
+    # server-side wait), so it needs its own long timeout: the shared 15s one
+    # aborted the whole multi-node install after the first BMC.
+    assert "--max-time 240" in cmd
+    assert "for _boot_try in $(seq 1 3)" in cmd
+    # curl 22 (HTTP error, e.g. a rejected boot command) must fail fast.
+    assert '"22"' in cmd
+    # One node's failure is recorded and the loop continues; the cluster fails
+    # afterwards with a named reason instead of a bare "install failed".
+    assert 'BOOT_FAILED="$BOOT_FAILED $BMC_IP"' in cmd
+    assert "boot from ISO failed on nodes:" in cmd
 
 
 def test_redfish_eject_clears_continuous_cd_override():
