@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -349,21 +350,39 @@ def validate_application_target(app, namespace):
         raise RuntimeError("Unexpected Argo application target")
 
 
-def pin_application_release(kc, namespace, tag, roles=None):
-    if not re.fullmatch(r"v[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}", tag):
-        raise RuntimeError("A named release tag starting with v is required")
-    app = json.loads(oc(kc, "get", "applications.argoproj.io", namespace,
-                        "-n", "openshift-gitops", "-o", "json"))
-    validate_application_target(app, namespace)
-    original_uid = app["metadata"].get("uid")
-    selected = [role for role in (APP_ROLES if roles is None else roles) if role in APP_ROLES]
-    expected = {role: digest(role, tag) for role in selected}
-    updater_annotation_patch(app, tag, selected)
-    ensure_publisher_argo_access(kc, app)
-    pin_image_updaters(kc, namespace, tag, selected)
-    # The updater may write Helm parameters after its own target changes.
-    app = json.loads(oc(kc, "get", "applications.argoproj.io", namespace,
-                        "-n", "openshift-gitops", "-o", "json"))
+PIN_SETTLE_ROUNDS = 3
+PIN_SETTLE_SECONDS = 10
+# Indirection so tests never sleep.
+_sleep = time.sleep
+
+
+def _read_application(kc, namespace):
+    return json.loads(oc(kc, "get", "applications.argoproj.io", namespace,
+                         "-n", "openshift-gitops", "-o", "json"))
+
+
+def pin_drift(app, tag, expected):
+    """Release fields this application does not hold yet.
+
+    A release build moves ``:latest`` at the same time as the pin is applied, so
+    Image Updater can write Helm parameters *after* our patch and revert a role
+    to ``latest@sha256:...``. Comparing values (not just row count) is what
+    catches that; a bare count would report "pinned" while the caller's named-tag
+    wait fails ten minutes later.
+    """
+    source = app.get("spec", {}).get("source", {})
+    values = {row.get("name"): row.get("value")
+              for row in source.get("helm", {}).get("parameters", [])}
+    drift = [f"{role}.image.tag" for role, image in expected.items()
+             if values.get(f"{role}.image.tag") != f"{tag}@{image}"]
+    if source.get("targetRevision") != tag:
+        drift.append("targetRevision")
+    return drift
+
+
+def _pin_application_once(kc, namespace, tag, selected, expected, original_uid):
+    """Apply one pin patch; return what the application still lacks afterwards."""
+    app = _read_application(kc, namespace)
     validate_application_target(app, namespace)
     if app["metadata"].get("uid") != original_uid:
         raise RuntimeError("Argo application was replaced during release preparation")
@@ -373,11 +392,34 @@ def pin_application_release(kc, namespace, tag, roles=None):
     if source.get("targetRevision") != tag:
         patch.append({"op": "add", "path": "/spec/source/targetRevision", "value": tag})
     patch.extend(image_parameter_patch(source, tag, expected))
-    if len(patch) == 1:
-        return
-    oc(kc, "patch", "applications.argoproj.io", namespace, "-n", "openshift-gitops",
-       "--type=json", "-p", json.dumps(patch))
-    print(f"Argo {namespace}: Git and selected app images pinned to {tag}", flush=True)
+    if len(patch) > 1:
+        oc(kc, "patch", "applications.argoproj.io", namespace, "-n", "openshift-gitops",
+           "--type=json", "-p", json.dumps(patch))
+    return pin_drift(_read_application(kc, namespace), tag, expected)
+
+
+def pin_application_release(kc, namespace, tag, roles=None):
+    if not re.fullmatch(r"v[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}", tag):
+        raise RuntimeError("A named release tag starting with v is required")
+    app = _read_application(kc, namespace)
+    validate_application_target(app, namespace)
+    original_uid = app["metadata"].get("uid")
+    selected = [role for role in (APP_ROLES if roles is None else roles) if role in APP_ROLES]
+    expected = {role: digest(role, tag) for role in selected}
+    ensure_publisher_argo_access(kc, app)
+    pin_image_updaters(kc, namespace, tag, selected)
+    drift = []
+    for attempt in range(1, PIN_SETTLE_ROUNDS + 1):
+        drift = _pin_application_once(kc, namespace, tag, selected, expected, original_uid)
+        if not drift:
+            print(f"Argo {namespace}: Git and selected app images pinned to {tag}", flush=True)
+            return
+        if attempt < PIN_SETTLE_ROUNDS:
+            print(f"Argo {namespace}: {', '.join(drift)} rewound after pinning; re-applying", flush=True)
+            _sleep(PIN_SETTLE_SECONDS)
+    raise RuntimeError(
+        f"Argo {namespace} kept rewriting the release pin for {', '.join(drift)}"
+    )
 
 
 def matching_pods(dep, pods):
