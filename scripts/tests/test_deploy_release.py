@@ -21,6 +21,49 @@ def release():
     return module
 
 
+def apply_json_patch(document, patch):
+    """Apply the subset of JSON patch this tool emits (test/add/replace)."""
+    for op in patch:
+        if op["op"] == "test":
+            continue
+        parts = [p.replace("~1", "/").replace("~0", "~")
+                 for p in op["path"].strip("/").split("/")]
+        target = document
+        for part in parts[:-1]:
+            target = target[int(part)] if isinstance(target, list) else target[part]
+        last = parts[-1]
+        if isinstance(target, list):
+            if last == "-":
+                target.append(op["value"])
+            else:
+                target[int(last)] = op["value"]
+        else:
+            target[last] = op["value"]
+    return document
+
+
+def applying_oc(app, calls=None, *, rewind=None):
+    """Fake `oc` that applies patches, optionally simulating an updater rewind.
+
+    `rewind(app, patch_number)` may mutate the application after a patch to
+    model Image Updater writing Helm parameters behind our back.
+    """
+    patches = 0
+
+    def oc(kc, *args, **kwargs):
+        nonlocal patches
+        if calls is not None:
+            calls.append(args)
+        if args[0] == "patch":
+            patches += 1
+            apply_json_patch(app, json.loads(args[args.index("-p") + 1]))
+            if rewind is not None:
+                rewind(app, patches)
+        return json.dumps(app)
+
+    return oc
+
+
 def deployment():
     return {
         "metadata": {"name": "workers", "namespace": "troshka", "generation": 2},
@@ -355,16 +398,11 @@ def test_pin_application_preserves_settings_and_overrides_existing_tag_parameter
                        {"name": "frontend.image.tag", "value": "vold"}]}},
     }}
     calls = []
-
-    def oc(kc, *args, **kwargs):
-        calls.append(args)
-        return json.dumps(app)
-
-    monkeypatch.setattr(release, "oc", oc)
+    monkeypatch.setattr(release, "oc", applying_oc(app, calls))
     resolved = []
     monkeypatch.setattr(release, "digest", lambda role, tag: resolved.append((role, tag)) or "sha256:new")
     release.pin_application_release("kc", "troshka", "vtest", ["backend"])
-    patch_call = calls[-1]
+    patch_call = next(args for args in calls if args[0] == "patch")
     patch = json.loads(patch_call[patch_call.index("-p") + 1])
     assert patch[0] == {"op": "test", "path": "/metadata/resourceVersion", "value": "123"}
     assert patch[1:] == [{"op": "add", "path": "/spec/source/helm/parameters/1/value", "value": "vtest@sha256:new"}]
@@ -442,11 +480,11 @@ def test_pin_creates_missing_helm_parameters_and_honors_empty_roles(release, mon
     app = {"metadata": {"resourceVersion": "9"}, "spec": {"destination": {"namespace": "troshka-dev"},
         "source": {"repoURL": "https://github.com/rhpds/troshka.git", "path": "deploy/helm", "targetRevision": "main"}}}
     calls = []
-    monkeypatch.setattr(release, "oc", lambda kc, *args: calls.append(args) or json.dumps(app))
+    monkeypatch.setattr(release, "oc", applying_oc(app, calls))
     resolved = []
     monkeypatch.setattr(release, "digest", lambda role, tag: resolved.append(role) or "sha256:new")
     release.pin_application_release("dev", "troshka-dev", "vtest", roles)
-    patch = json.loads(calls[-1][-1])
+    patch = json.loads(next(args for args in calls if args[0] == "patch")[-1])
     assert patch[1] == {"op": "add", "path": "/spec/source/targetRevision", "value": "vtest"}
     assert resolved == (["backend", "frontend"] if roles is None else [])
     assert any(p["path"] == "/spec/source/helm" for p in patch) is (roles is None)
@@ -468,6 +506,60 @@ def test_stage_dev_with_cluster_pins_application_without_latest_copy(release, mo
     monkeypatch.setattr(release, "stage_dev_images", lambda *a: pytest.fail("latest mutation"))
     release.application_release_action(args, None)
     assert pinned == [("dev", "troshka-dev", "vtest", ["backend"])]
+
+
+def _pinned_app():
+    return {"metadata": {"uid": "uid", "resourceVersion": "9"}, "spec": {
+        "destination": {"namespace": "troshka"},
+        "source": {"repoURL": "https://github.com/rhpds/troshka.git", "path": "deploy/helm",
+                   "targetRevision": "vold",
+                   "helm": {"parameters": [
+                       {"name": "backend.image.tag", "value": "vold", "forceString": True}]}}}}
+
+
+def test_pin_reapplies_after_the_updater_rewinds_a_parameter(release, monkeypatch):
+    """A release build moves :latest, so the updater can win the race after our patch."""
+    app = _pinned_app()
+    calls = []
+
+    def rewind(document, patch_number):
+        if patch_number == 1:
+            for row in document["spec"]["source"]["helm"]["parameters"]:
+                if row["name"] == "backend.image.tag":
+                    row["value"] = "latest@sha256:new"
+
+    monkeypatch.setattr(release, "oc", applying_oc(app, calls, rewind=rewind))
+    monkeypatch.setattr(release, "digest", lambda role, tag: "sha256:new")
+    slept = []
+    monkeypatch.setattr(release, "_sleep", lambda seconds: slept.append(seconds))
+    release.pin_application_release("kc", "troshka", "vtest", ["backend"])
+    assert sum(args[0] == "patch" for args in calls) == 2
+    assert slept == [release.PIN_SETTLE_SECONDS]
+    assert release.pin_drift(app, "vtest", {"backend": "sha256:new"}) == []
+
+
+def test_pin_fails_loudly_when_the_updater_never_settles(release, monkeypatch):
+    app = _pinned_app()
+
+    def always_rewind(document, _patch_number):
+        document["spec"]["source"]["helm"]["parameters"][0]["value"] = "latest@sha256:new"
+
+    monkeypatch.setattr(release, "oc", applying_oc(app, rewind=always_rewind))
+    monkeypatch.setattr(release, "digest", lambda role, tag: "sha256:new")
+    monkeypatch.setattr(release, "_sleep", lambda seconds: None)
+    with pytest.raises(RuntimeError, match="kept rewriting"):
+        release.pin_application_release("kc", "troshka", "vtest", ["backend"])
+
+
+def test_pin_drift_reports_tag_and_revision(release):
+    app = _pinned_app()
+    assert release.pin_drift(app, "vtest", {"backend": "sha256:new"}) == [
+        "backend.image.tag", "targetRevision"]
+    # A bare tag is drift too: the pin is always "<tag>@<digest>".
+    assert release.pin_drift(app, "vold", {"backend": "sha256:new"}) == ["backend.image.tag"]
+    app["spec"]["source"]["targetRevision"] = "vold"
+    app["spec"]["source"]["helm"]["parameters"][0]["value"] = "vold@sha256:new"
+    assert release.pin_drift(app, "vold", {"backend": "sha256:new"}) == []
 
 
 def test_pin_concurrency_conflict_is_not_retried(release, monkeypatch):
