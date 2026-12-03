@@ -495,7 +495,15 @@ def test_both_routes_roll_back_failures_after_source_split(
     q.db.commit()
 
     def fail_after_split(*args, **kwargs):
-        assert q.db.query(QuotaCharge).filter_by(project_id=ids[3]).count() == 1
+        # Accrual is segmented at month boundaries, so a single metering
+        # interval spanning a month rollover legitimately yields more than one
+        # charge. Assert the split accrued the pre-existing interval, once per
+        # segment, instead of pinning a calendar-dependent row count.
+        charges = q.db.query(QuotaCharge).filter_by(project_id=ids[3]).all()
+        assert charges
+        assert {charge.source_id for charge in charges} == {q.interval.id}
+        segments = [(charge.source_id, charge.start_at) for charge in charges]
+        assert len(segments) == len(set(segments))
         raise failure("injected route failure")
 
     monkeypatch.setattr(organization_service, "_move_ledger", fail_after_split)
