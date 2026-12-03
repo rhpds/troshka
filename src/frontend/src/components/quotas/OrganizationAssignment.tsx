@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Popover } from "@patternfly/react-core";
 import InfoCircleIcon from "@patternfly/react-icons/dist/esm/icons/info-circle-icon";
-import { Organization, quotaFetch } from "@/lib/quotas";
+import { formatTransferError, Organization, QuotaApiError, quotaFetch } from "@/lib/quotas";
 export const transferHelp = "Transfers preserve assets, ownership, user/project limits and lifetime spending. Future charges belong to the destination group; previously attributed charges stay with their group. Enabled quotas check destination capacity and budgets. Configured limits are inactive while enforcement is disabled; accounting and capacity still require verification. Unassignment requires no retained infrastructure.";
 
 export default function OrganizationAssignment({ user, organizations, onChanged }: { user: { id: string; email: string; organization_id?: string | null }; organizations: Organization[]; onChanged: (message: string) => void }) {
@@ -19,7 +19,7 @@ export default function OrganizationAssignment({ user, organizations, onChanged 
         const notice = result.spending_state === "budget_exceeded_shutdown_pending" ? "Budget exceeded—shutdown pending" : result.spending_state === "accounting_unavailable" ? "Organization saved. Accounting unavailable; readiness still requires verification." : "Organization assignment saved. Historical charges retain their original organization.";
         onChanged(notice);
       }
-    } catch (e) { if (live.current) { setSelected(user.organization_id || ""); setError((e as Error).message); } }
+    } catch (e) { if (live.current) { setSelected(user.organization_id || ""); setError(e instanceof QuotaApiError ? formatTransferError(e.detail) : (e as Error).message); } }
     finally { if (live.current) setBusy(false); }
   }
   return <div><p>Organization: {organizations.find(org => org.id === user.organization_id)?.name || (user.organization_id ? user.organization_id : "Unassigned")}</p>

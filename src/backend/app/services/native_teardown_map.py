@@ -190,7 +190,14 @@ def seal(db, api, work):
     if map_sealed(work) and not hard_debts(work.liabilities):
         return work
     soft = []
-    liabilities = _from_custody(work)
+    # Ephemeral PVC lifecycles (for example vmedia CD-ROM attachments) can leave
+    # pending claims for UIDs that no longer exist. Re-observe the live namespace
+    # instead of treating those stale claims as permanent hard debt; the live
+    # scan still records debts for currently unbound PVCs.
+    stale_claims = any(
+        debt.startswith("pending_pvc:") for debt in work.liabilities.unresolved
+    )
+    liabilities = None if stale_claims else _from_custody(work)
     source = "custody"
     if liabilities is None:
         liabilities, soft = _from_live(api, work)

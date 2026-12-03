@@ -29,6 +29,18 @@ export function formatQuotaError(body: unknown, fallback = "Request failed"): st
   if (denial.scope && denial.dimension) return `${denial.scope} ${dimensions[denial.dimension] || denial.dimension} limit: used ${denial.used ?? "unavailable"} + reserved ${denial.reserved ?? "unavailable"}, requested ${denial.requested ?? "unavailable"}, limit ${denial.limit ?? "unlimited"}. ${denial.reason || "Quota exceeded"}`;
   return denial.message || denial.reason || fallback;
 }
+/** Organization moves are not growth: keep the server's accounting reason and remediation. */
+export function formatTransferError(body: unknown, fallback = "Organization assignment failed"): string {
+  if (!body || typeof body !== "object") return fallback;
+  const detail = "detail" in body ? body.detail : body;
+  if (typeof detail === "string") return detail;
+  if (!detail || typeof detail !== "object") return fallback;
+  const denial = detail as Denial;
+  if (denial.reason !== "accounting_unavailable") return formatQuotaError(detail, fallback);
+  const reason = denial.message?.trim().replace(/[.\s]+$/, "");
+  if (!reason) return "Organization transfer blocked because accounting is unavailable. No membership change was made; stop and cleanup remain available.";
+  return `Organization transfer blocked: ${reason}. An operator can adopt the existing work into the organization, or stop and delete the projects, before retrying.`;
+}
 export class QuotaApiError extends Error {
   constructor(public status: number, public detail: unknown, message: string) { super(message); }
 }

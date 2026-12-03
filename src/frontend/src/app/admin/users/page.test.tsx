@@ -42,6 +42,21 @@ it("assigns an unassigned account with the explicit organization transfer endpoi
   expect(screen.getByText(/Budget exceeded—shutdown pending/)).toBeVisible();
 });
 
+it("shows the accounting reason when a transfer is blocked", async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (options?.method === "PUT") {
+      return new Response(JSON.stringify({ detail: { reason: "accounting_unavailable", message: "Live unassigned resources require baseline reconciliation" } }), { status: 503 });
+    }
+    return original(url, options);
+  });
+  render(<AdminUsersPage />);
+  fireEvent.change(await screen.findByLabelText("Organization for enabled@example.com"), { target: { value: "org" } });
+  fireEvent.click(screen.getByRole("button", { name: "Assign organization for enabled@example.com" }));
+  expect(await screen.findByText(/Live unassigned resources require baseline reconciliation/)).toBeVisible();
+  expect(screen.queryByText(/New growth is blocked/)).not.toBeInTheDocument();
+});
+
 it("creates using email and role without a display name field", async () => {
   render(<AdminUsersPage />);
   fireEvent.click(screen.getByRole("button", { name: "Add User" }));

@@ -15,7 +15,7 @@ export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api/v1${url}`, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    const detail = typeof body.detail === "string" ? body.detail : `Request failed (${response.status})`;
+    const detail = typeof body.detail === "string" ? body.detail : body.detail?.message || `Request failed (${response.status})`;
     throw new ApiError(response.status, detail);
   }
   return response.status === 204 ? undefined as T : response.json();

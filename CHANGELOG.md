@@ -14,6 +14,24 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
 ## December 2026 — Registry move and ocpvirt TPM boot fix
 
+- Operators can now adopt one unassigned owner's existing work into their
+  employer organization without deleting or redeploying projects. The new
+  `scripts/adopt_unassigned_work.py` dry-runs an inventory digest, requires a
+  writer fence and explicit reason, stamps only absent metering attribution
+  (splitting at the fresh accounting start), moves live ledger rows and records
+  an audit entry. Conflicting attribution, in-flight work and owner documents
+  are left untouched; see `docs/dev/unassigned-work-adoption.md`.
+- Native cleanup re-observes the live namespace when retained custody has stale
+  pending PVC claims, so ephemeral vmedia CD-ROM claim lifecycles no longer block
+  teardown forever. Adoption refuses live native-origin projects whose immutable
+  intent records a different organization; finalize those projects first.
+- Organization assignment now reports the actual accounting reason a transfer is
+  blocked (for example, a user with live resources but no organization requires
+  baseline reconciliation) and points to operator adoption of the existing work
+  or stopping/deleting the projects before the move. The user and group
+  administration screens no longer reuse the deploy-oriented "new growth is
+  blocked" message or the generic "Request failed (503)" text for membership
+  changes.
 - Container images now publish to `quay.io/rhpds/troshka-*` instead of
   `quay.io/redhat-gpte/troshka-*`. CI build/promote, Helm/Compose/Kustomize
   values, Ansible inventory, Argo CD image lists, release tooling, and runtime

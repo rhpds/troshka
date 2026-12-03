@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { bytesFromGiB, currency, decimalCompare, fetchUsage, formatQuotaError, integerText, quotaFetch, quotaBody, saveLimits } from "./quotas";
+import { bytesFromGiB, currency, decimalCompare, fetchUsage, formatQuotaError, formatTransferError, integerText, quotaFetch, quotaBody, saveLimits } from "./quotas";
 import numericMoney from "./__fixtures__/quota-numeric-money.json";
 import { exampleUsage } from "@/components/quotas/test-fixtures";
 afterEach(() => vi.unstubAllGlobals());
@@ -15,6 +15,16 @@ it("formats binding constraints and distinct unavailable/unsupported errors", ()
   expect(formatQuotaError({ detail: { reason: "missing_organization" } })).toMatch(/administrator.*organization/);
   expect(formatQuotaError({ detail: { reason: "accounting_unavailable" } })).toMatch(/Accounting unavailable/);
   expect(formatQuotaError({ detail: { reason: "unsupported_quota_operation" } })).toMatch(/not supported/);
+});
+it("reports transfer accounting blocks with their reason instead of deploy growth text", () => {
+  const body = { detail: { reason: "accounting_unavailable", message: "Live unassigned resources require baseline reconciliation" } };
+  const message = formatTransferError(body);
+  expect(message).toContain("Live unassigned resources require baseline reconciliation");
+  expect(message).toMatch(/baseline reconciliation/);
+  expect(message).not.toMatch(/New growth is blocked/);
+  expect(formatTransferError({ detail: { reason: "accounting_unavailable" } })).toMatch(/No membership change was made/);
+  expect(formatTransferError({ detail: { scope: "organization", dimension: "cpu", used: 4, reserved: 2, requested: 3, limit: 8, reason: "resource_limit" } })).toContain("organization CPU");
+  expect(formatTransferError({ detail: "Organization not found" })).toBe("Organization not found");
 });
 it("retains structured failures and falls back for malformed errors", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response('{"detail":{"reason":"missing_organization"}}', { status: 409 })));
