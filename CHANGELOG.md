@@ -14,6 +14,17 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
 ## December 2026 — Registry move and ocpvirt TPM boot fix
 
+- OpenShift agent installs no longer fail at the boot-from-ISO step when the
+  operator holds a destructive change. The ops-pod boot override now waits on
+  its own long timeout with bounded retries and fails only the affected BMC
+  instead of aborting the whole multi-node loop (which previously killed the
+  agent ISO server after the first node and left the rest unbooted). Removing
+  an ephemeral `VirtualMachineInstance` no longer requires a signed origin
+  checkpoint, so boot-order and power commands cannot wedge on a VMI identity
+  that KubeVirt has already replaced. The install monitor now schedules the
+  origin-checkpoint observer while an install runs, and boot/media failures
+  report a specific reason instead of the generic "Installer reported an
+  error".
 - Operators can now adopt one unassigned owner's existing work into their
   employer organization without deleting or redeploying projects. The new
   `scripts/adopt_unassigned_work.py` dry-runs an inventory digest, requires a

@@ -5998,9 +5998,13 @@ def _monitor_ops_pod_install(
     dead_count = 0
     finalized_clusters: set[str] = set()
     harvested_creds: set[str] = set()
+    origin_observer_at = 0.0
 
     while _t.time() < deadline:
         _refresh_ops_monitor_lock(project_id)
+        origin_observer_at = _schedule_install_origin_observer(
+            project_id, origin_observer_at, _t.monotonic()
+        )
         early = _ops_pod_monitor_precheck(project_id, host, cluster_keys, elapsed_base)
         if early is not None:
             if early == "reschedule":
@@ -6055,6 +6059,34 @@ def _monitor_ops_pod_install(
     return _ops_pod_monitor_timeout(
         project_id, clusters, finalized_clusters, elapsed_base
     )
+
+
+_ORIGIN_OBSERVER_INTERVAL_SECS = 60
+
+
+def _schedule_install_origin_observer(
+    project_id: str, last: float, now: float
+) -> float:
+    """Acknowledge origin checkpoints raised *during* the OCP install.
+
+    The operator gates destructive boot steps (patching VM boot order deletes
+    the running VMI) behind a signed checkpoint that only the backend can
+    issue. ``schedule()`` is otherwise only called when the KubeVirt deploy
+    returns or quota enforcement runs — both long before the agent ISO boots —
+    so the request sat unacknowledged, ``boot`` was rejected with
+    ``origin_checkpoint_pending``, and installs failed with a generic error.
+    """
+    if now - last < _ORIGIN_OBSERVER_INTERVAL_SECS:
+        return last
+    try:
+        from app.services.native_origin_checkpoints import schedule
+
+        schedule(project_id)
+    except Exception:  # custody bookkeeping must never break the install monitor
+        logger.debug(
+            "origin checkpoint schedule failed for %s", project_id[:8], exc_info=True
+        )
+    return now
 
 
 def _ops_pod_logs_show_terminal_failure(host, project_id: str, clusters: list) -> bool:

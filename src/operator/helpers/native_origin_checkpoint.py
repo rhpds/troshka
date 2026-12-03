@@ -14,6 +14,16 @@ from helpers import managed_power as power
 REQUEST = "troshka.redhat.com/origin-checkpoint-request"
 ACK = "troshka.redhat.com/origin-checkpoint-ack"
 PARTICIPATION = "originCheckpointIntent"
+# Objects that can hold origin storage evidence and therefore need a signed
+# removal acknowledgement.
+_CUSTODY_KINDS = frozenset({"DataVolume", "PersistentVolumeClaim", "TroshkaVM", "VirtualMachine"})
+# Ephemeral runtime objects are exempt from the acknowledgement. KubeVirt
+# recreates a VirtualMachineInstance with a new UID on every start/restart, so a
+# request pinned to one VMI can never be acknowledged — it permanently wedged
+# boot/power commands (observed as ``origin_checkpoint_pending`` on an agent-ISO
+# boot). Deleting these destroys no allocation and cascades to nothing gated.
+# Every other kind (VolumeSnapshot included) keeps the strict checkpoint path.
+_EPHEMERAL_KINDS = frozenset({"VirtualMachineInstance", "Pod"})
 _held = ContextVar("origin_checkpoint_hold", default=None)
 
 
@@ -127,6 +137,12 @@ def authorize_remove(api, root, namespace, target, reason, producer=None):
     """Validate the signed checkpoint without dispatching the destructive call."""
     from helpers.native_origin_drain import assert_open
 
+    if target["kind"] in _EPHEMERAL_KINDS:
+        # Ephemeral runtime removal: no allocation is at stake, so there is
+        # nothing for the backend to acknowledge. The caller still sends a
+        # conditional DELETE with the captured UID/resourceVersion.
+        return target
+
     root = assert_open(api, root, namespace)
     kind, name = target["kind"], target["metadata"]["name"]
     producer = producer or root
@@ -154,7 +170,7 @@ def authorize_remove(api, root, namespace, target, reason, producer=None):
 
 
 def _absent(api, root, kind, namespace, name):
-    if kind not in {"DataVolume", "PersistentVolumeClaim", "TroshkaVM", "VirtualMachine"}:
+    if kind not in _CUSTODY_KINDS:
         return True
     if kind == "DataVolume" and _plain_pvc_without_dv(api, root, namespace, name):
         return True

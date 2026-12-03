@@ -138,6 +138,11 @@ _FAILURE_MARKERS = (
     "agent iso not reachable",
     "exited before becoming ready",
     "iso not reachable at",
+    # Boot-from-ISO stage (per-BMC). Without these the aggregate only sees the
+    # wrapper's generic "] install failed" breadcrumb.
+    "boot override rejected",
+    "boot override failed",
+    "boot from iso failed",
     "] install failed",
 )
 
@@ -276,6 +281,21 @@ def install_failure_detail(log: str) -> str:
             "OCP pull secret is missing or invalid",
         ),
         (("unauthorized", "authentication required"), "Registry authentication failed"),
+        # Boot-from-ISO failures happen before openshift-install ever runs. They
+        # used to collapse into "Installer reported an error; see install logs"
+        # and sent people hunting installer logs for a BMC/authorization problem.
+        (
+            ("origin_checkpoint_pending", "origin checkpoint pending"),
+            "Node boot blocked by a pending origin checkpoint",
+        ),
+        (
+            ("boot override rejected", "boot override failed", "boot from iso failed"),
+            "Virtual BMC refused the boot-from-ISO override",
+        ),
+        (
+            ("virtualmedia not inserted", "media source unavailable"),
+            "Agent ISO virtual media could not be served",
+        ),
         (("bootstrap failed",), "Cluster bootstrap failed"),
         (("context deadline exceeded", "timed out"), "Installation timed out"),
         (

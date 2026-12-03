@@ -15,6 +15,22 @@ import pytest
             "Registry authentication failed",
         ),
         ("Bootstrap failed to complete", "Cluster bootstrap failed"),
+        (
+            "  ERROR: boot override rejected on 192.168.100.10",
+            "Virtual BMC refused the boot-from-ISO override",
+        ),
+        (
+            "ERROR: boot from ISO failed on nodes: 192.168.100.10 192.168.100.11",
+            "Virtual BMC refused the boot-from-ISO override",
+        ),
+        (
+            "bmc-command outcome rejected: origin_checkpoint_pending",
+            "Node boot blocked by a pending origin checkpoint",
+        ),
+        (
+            "ERROR: VirtualMedia not Inserted on 192.168.100.10 after 900s",
+            "Agent ISO virtual media could not be served",
+        ),
         ("context deadline exceeded", "Installation timed out"),
         (
             "level=fatal msg=unknown password=private",
