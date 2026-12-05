@@ -36,8 +36,20 @@ def settings():
     return getattr(config, "native_collection", {})
 
 
+# A full namespace scan on a busy cluster runs to well over ten minutes; a
+# 900-second ceiling killed the work-horse just before it produced the
+# observation a teardown seal needs. Bound it by the configuredBudget, but let
+# that budget be realistic.
+MAX_COLLECTION_JOB_TIMEOUT = 3600
+
+
 def _timeout():
-    return max(30, min(900, int(settings().get("job_timeout_seconds", 240))))
+    return max(
+        30,
+        min(
+            MAX_COLLECTION_JOB_TIMEOUT, int(settings().get("job_timeout_seconds", 900))
+        ),
+    )
 
 
 def readiness_timeout():

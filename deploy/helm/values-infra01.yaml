@@ -8,3 +8,8 @@ s4:
 # Per-domain origin_admission remains in Argo valuesObject profiles.
 nativeOrigin:
   captureEnabled: true
+
+nativeCollection:
+  # Large native namespaces need >10 minutes for a full storage scan; the code
+  # ceiling is 3600s.
+  jobTimeoutSeconds: 2400

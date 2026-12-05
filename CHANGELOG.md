@@ -615,3 +615,7 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   cleanup-priority scan: that branch never ran the inline verification, so with
   routine collection disabled nothing could ever produce the observation the
   seal requires and the project waited indefinitely while holding no real debt.
+  Collection jobs are no longer capped at fifteen minutes: a full scan of a large
+  native namespace runs longer than that, so the worker was killed just before it
+  produced the observation the seal waits for. The budget is now honoured up to
+  one hour, with prod configured for forty minutes.

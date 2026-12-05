@@ -507,3 +507,24 @@ class TestSealWithCollection:
         with patch.object(cleanup, "request_settlement_collection", return_value=True):
             with pytest.raises(AccountingUnavailable):
                 cleanup._seal_with_collection(None, None, work, seal, None)
+
+
+class TestCollectionTimeoutCeiling:
+    """The collection budget must exceed a real namespace scan."""
+
+    def test_ceiling_allows_a_full_scan(self):
+        from app.services import native_collection_jobs as jobs
+
+        assert jobs.MAX_COLLECTION_JOB_TIMEOUT >= 1800
+
+    def test_configured_budget_is_honoured_up_to_the_ceiling(self):
+        from app.services import native_collection_jobs as jobs
+
+        with patch.object(jobs, "settings", return_value={"job_timeout_seconds": 2400}):
+            assert jobs._timeout() == 2400
+        with patch.object(
+            jobs, "settings", return_value={"job_timeout_seconds": 99999}
+        ):
+            assert jobs._timeout() == jobs.MAX_COLLECTION_JOB_TIMEOUT
+        with patch.object(jobs, "settings", return_value={}):
+            assert jobs._timeout() == 900

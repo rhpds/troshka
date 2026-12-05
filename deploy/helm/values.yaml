@@ -225,7 +225,7 @@ nativeCollection:
   domainIntervalSeconds: 60
   readinessIntervalSeconds: 20
   readinessTimeoutSeconds: 60
-  jobTimeoutSeconds: 240
+  jobTimeoutSeconds: 1800
   providerSlots: 2
   # Administrator-owned profile paths only; no credentials in this ConfigMap.
   profiles: []
