@@ -1142,6 +1142,14 @@ def reconcile(cleanup_id):
     redis = get_redis_raw()
     key = "native:namespace-cleanup:" + str(cleanup_id) + ":executing"
     if not redis.set(key, job.id, nx=True, ex=timeout + 60):
+        # A lease left by a killed worker makes every later tick a silent no-op
+        # that RQ still records as success. Say so instead of vanishing.
+        logger.info(
+            "cleanup %s skipped: executing lease held by %s (ttl=%ss)",
+            str(cleanup_id)[:8],
+            redis.get(key),
+            redis.ttl(key),
+        )
         return
     try:
         return _reconcile(cleanup_id)
@@ -1156,6 +1164,9 @@ def _reconcile(cleanup_id):
 
     with SessionLocal() as db:
         work = load(db.get(State, cleanup_id))
+        logger.info(
+            "cleanup %s reconcile entry phase=%s", str(cleanup_id)[:8], work.phase
+        )
         if work.phase == "finalized":
             return
         client = None
