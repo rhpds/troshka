@@ -433,3 +433,28 @@ class TestSuccessResetsBackoff:
 
         with patch("app.core.redis.get_redis_raw", side_effect=RuntimeError("down")):
             cleanup._reset_backoff("cid-1")
+
+
+class TestMarkerDiff:
+    """A marker that never stabilises names the field that moved."""
+
+    def test_top_level_field(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        stored = {"version": 1, "rootUid": "a", "operator": {"uid": "x"}}
+        computed = {"version": 1, "rootUid": "b", "operator": {"uid": "x"}}
+        assert cleanup._marker_diff(stored, computed) == ["rootUid"]
+
+    def test_nested_operator_field(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        stored = {"qualification": {"imageId": "sha256:1"}, "operator": {"uid": "p"}}
+        computed = {"qualification": {"imageId": "sha256:2"}, "operator": {"uid": "p"}}
+        assert cleanup._marker_diff(stored, computed) == ["qualification.imageId"]
+
+    def test_identical_and_missing(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        same = {"version": 1, "operator": {"uid": "x"}}
+        assert cleanup._marker_diff(same, dict(same)) == []
+        assert cleanup._marker_diff(None, same) == ["<no stored marker>"]

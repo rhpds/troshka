@@ -296,6 +296,32 @@ def _marker(work, pins, identity):
     )
 
 
+def _marker_diff(stored, computed):
+    """Name the marker fields that disagree, including nested operator keys.
+
+    A marker that never stabilises blocks every teardown, and "operator recovery
+    changed marker" says nothing about which field moved.
+    """
+    if not isinstance(stored, dict):
+        return ["<no stored marker>"]
+    keys = set(stored) | set(computed)
+    out = []
+    for key in sorted(keys):
+        old, new = stored.get(key), computed.get(key)
+        if old == new:
+            continue
+        if isinstance(old, dict) and isinstance(new, dict):
+            nested = sorted(
+                f"{key}.{inner}"
+                for inner in set(old) | set(new)
+                if old.get(inner) != new.get(inner)
+            )
+            out.extend(nested or [key])
+        else:
+            out.append(key)
+    return out
+
+
 def _adopt_recovered_origin_root(db, work, root_receipt):
     """Refresh sealed cleanup authority after a late cancelled root receipt."""
     project = db.get(Project, str(work.authority.project_id))
@@ -982,9 +1008,12 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
     )
     if TYPE_CHECKING:
         assert namespace is not None
-    if _marker(work, pins, identity) != work.marker:
+    recomputed = _marker(work, pins, identity)
+    if recomputed != work.marker:
         logger.info(
-            "cleanup %s waiting: operator recovery changed marker", str(work.id)[:8]
+            "cleanup %s waiting: operator recovery changed marker (differs: %s)",
+            str(work.id)[:8],
+            ", ".join(_marker_diff(work.marker, recomputed)) or "unknown",
         )
         return _publish_marker(db, api, work, namespace, operator_namespace)
     if not _acknowledged(api, work, namespace):
