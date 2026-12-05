@@ -41,7 +41,7 @@ CLEANUP_JOB_TIMEOUT = 1200
 # scan. Back off per cleanup and stop after CLEANUP_MAX_ATTEMPTS so a permanently
 # broken scope costs ~1 attempt an hour and then leaves a single loud record for
 # an operator instead of an unbounded failure stream.
-CLEANUP_MAX_ATTEMPTS = 12
+CLEANUP_MAX_ATTEMPTS = 30
 CLEANUP_MAX_BACKOFF_SECONDS = 3600
 SETTLEMENT_MAX_BACKOFF_SECONDS = 60
 # Retry bookkeeping outlives a job, a restart and a rolling deploy.
@@ -1156,19 +1156,13 @@ def _reconcile(cleanup_id):
 
                 settle(db, cleanup_id, api=api)
         except Exception as error:
-            from app.schemas.quota import AccountingUnavailable
-
             db.rollback()
             _, work = _locked(db, cleanup_id)
             if work.phase == "finalized":
                 # A collector may have recorded immutable retirement evidence
                 # while this worker was waiting on provider I/O.
                 return
-            reason = (
-                str(error)
-                if isinstance(error, AccountingUnavailable)
-                else "Namespace cleanup or storage evidence remains unavailable; retry required"
-            )
+            reason = _failure_reason(error)
             _save(db, work, last_error=reason)
             db.commit()
             if work.phase in {"namespace_absent", "orphan_reclaim"}:
@@ -1178,6 +1172,27 @@ def _reconcile(cleanup_id):
         finally:
             if client is not None:
                 client.close()
+
+
+_MAX_REASON_LENGTH = 200
+
+
+def _failure_reason(error):
+    """Operator-facing reason for a failed reconcile tick.
+
+    Domain failures raise ``AccountingUnavailable`` or ``ValueError`` with
+    curated, credential-free messages, so those are surfaced verbatim. Anything
+    else is reported by exception class only: third-party errors (for example a
+    Kubernetes ``ApiException``) can embed request URLs or kubeconfig paths, and
+    this string is persisted and rendered in the admin UI.
+    """
+    from app.schemas.quota import AccountingUnavailable
+
+    if isinstance(error, (AccountingUnavailable, ValueError)):
+        text = str(error).strip()
+        if text:
+            return text[:_MAX_REASON_LENGTH]
+    return f"{type(error).__name__}: cleanup did not complete; retry required"
 
 
 def _retry_key(cleanup_id):

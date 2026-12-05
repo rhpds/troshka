@@ -580,4 +580,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   margin, with a hard ceiling so an old snapshot can never be published. The
   post-retention inventory recheck now names what moved: a mismatch still blocks
   the teardown, but the log records which resources were added, removed or
-  changed instead of failing with an opaque error.
+  changed instead of failing with an opaque error. A failed cleanup tick also
+  reports its real reason now: curated domain messages are surfaced verbatim and
+  third-party errors are reported by exception class only, so the admin view
+  stops hiding every cause behind one generic "retry required" string. Cleanup
+  retries also keep a longer bounded runway before they stop for operator
+  attention.

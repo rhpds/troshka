@@ -193,3 +193,40 @@ class TestInventoryDiff:
         after[0]["metadata"]["managedFields"] = [{"manager": "kopf"}]
         assert storage._same_inventory(before, after)
         assert storage._inventory_diff(before, after) == "no digest difference"
+
+
+class TestFailureReason:
+    """A failed tick must be diagnosable without leaking third-party text."""
+
+    def test_curated_domain_messages_are_surfaced(self):
+        from app.schemas.quota import AccountingUnavailable
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        assert (
+            cleanup._failure_reason(ValueError("Origin verification must be fresh"))
+            == "Origin verification must be fresh"
+        )
+        assert (
+            cleanup._failure_reason(
+                AccountingUnavailable("Verified storage coverage required")
+            )
+            == "Verified storage coverage required"
+        )
+
+    def test_third_party_errors_are_class_only(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        class ProviderApiError(Exception):
+            pass
+
+        reason = cleanup._failure_reason(
+            ProviderApiError("https://api:6443/x?token=SECRET")
+        )
+        assert reason == "ProviderApiError: cleanup did not complete; retry required"
+        assert "SECRET" not in reason
+
+    def test_reason_is_bounded(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        reason = cleanup._failure_reason(ValueError("x" * 5000))
+        assert len(reason) == cleanup._MAX_REASON_LENGTH
