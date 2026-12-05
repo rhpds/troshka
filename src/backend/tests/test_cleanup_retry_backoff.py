@@ -141,8 +141,8 @@ def test_publish_freshness_charges_the_recheck_not_the_snapshot():
         (None, 60),  # untouched default
         (0, 60),  # cannot tighten below the default
         (150, 150),  # widened for a slow fence recheck
-        (600, 600),
-        (99999, 600),  # hard ceiling: no caller may publish an old snapshot
+        (1800, 1800),
+        (99999, 1800),  # hard ceiling: no caller may publish an old snapshot
     ],
 )
 def test_publication_freshness_is_bounded(requested, expected):

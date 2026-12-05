@@ -944,8 +944,11 @@ def _complete_ledger(db, receipt, domain_id):
 # The margin covers the time between taking the snapshot and publishing it.
 PUBLISH_FRESHNESS_SECONDS = 60
 # Ceiling for the margin above: a caller may extend the margin by the time its own
-# post-snapshot fence recheck took, but never past this bound.
-PUBLISH_FRESHNESS_CEILING_SECONDS = 600
+# post-snapshot fence recheck took, but never past this bound. The recheck is what
+# proves nothing changed, and on a large namespace a full inventory re-read plus
+# the producer fence ACK genuinely runs to several minutes, so the bound has to
+# exceed the slowest legitimate recheck rather than the fastest one.
+PUBLISH_FRESHNESS_CEILING_SECONDS = 1800
 
 
 def publication_freshness(max_age_seconds=None):

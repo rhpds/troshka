@@ -592,4 +592,8 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   others: enrollment pins keep a root for every enrolled project, and a deleted
   project's leftover root is now treated as retired instead of failing identity
   verification for every teardown on that cluster. The project a cleanup acts on
-  must still exist and match exactly.
+  must still exist and match exactly. Publication also no longer rejects a
+  snapshot merely because the mandatory post-snapshot recheck took longer than
+  ten minutes: the bound now covers the slowest legitimate recheck instead of
+  the fastest, and the producer-receipt path charges its own live recheck to
+  itself rather than to the storage snapshot.

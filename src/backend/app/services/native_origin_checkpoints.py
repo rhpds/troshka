@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
@@ -287,6 +288,14 @@ def service_request(sessions, api, intent_id, request):
         )
 
 
+def _recheck_freshness(started):
+    """Margin covering the post-snapshot live recheck this module performs."""
+    from app.services import native_origin_custody as custody
+
+    elapsed = (datetime.now(UTC) - started).total_seconds()
+    return custody.PUBLISH_FRESHNESS_SECONDS + max(0.0, elapsed)
+
+
 def _retain_request(sessions, api, intent, root_receipt, public, request):
     from app.services import native_origin_custody as custody
 
@@ -308,10 +317,16 @@ def _retain_request(sessions, api, intent, root_receipt, public, request):
         )
         db.commit()
     verified = custody.verify_configured(prepared)
+    # The live recheck below runs after the storage snapshot; charge its duration
+    # to the recheck, not to the snapshot, or a slow cluster fails publication
+    # deterministically (same shape as native_cleanup_storage.recover).
+    recheck_started = datetime.now(UTC)
     _snapshot_removal(api, request, verified)
     validate_live(api, intent, root_receipt, request, public)
     with sessions() as db:
-        row = custody.apply(db, verified)
+        row = custody.apply(
+            db, verified, max_age_seconds=_recheck_freshness(recheck_started)
+        )
         receipt = custody._receipt(row)
         unresolved = custody.unresolved_claims(receipt)
         if not unresolved:
