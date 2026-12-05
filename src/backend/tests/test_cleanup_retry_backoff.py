@@ -230,3 +230,60 @@ class TestFailureReason:
 
         reason = cleanup._failure_reason(ValueError("x" * 5000))
         assert len(reason) == cleanup._MAX_REASON_LENGTH
+
+
+class TestProjectIdentityDiagnostic:
+    """'absent' and 'duplicated' need different investigations."""
+
+    @staticmethod
+    def _root(namespace="troshka-x"):
+        return type(
+            "R",
+            (),
+            {
+                "namespace": namespace,
+                "namespace_uid": "ns-uid",
+                "project_cr_uid": "cr-uid",
+                "project_id": "p-1",
+                "deployment_generation": None,
+            },
+        )()
+
+    def test_server_reports_absent(self):
+        from app.services import kubevirt_storage_enrollment as enrollment
+
+        class Kube:
+            @staticmethod
+            def namespace(name):
+                return {"metadata": {"uid": "ns-uid"}}
+
+            @staticmethod
+            def projects(name):
+                return []
+
+        with pytest.raises(ValueError) as excinfo:
+            enrollment._verify_project(Kube(), self._root())
+        message = str(excinfo.value)
+        assert "count=0" in message
+        assert "troshka-x" in message
+
+    def test_server_reports_duplicates_with_names(self):
+        from app.services import kubevirt_storage_enrollment as enrollment
+
+        class Kube:
+            @staticmethod
+            def namespace(name):
+                return {"metadata": {"uid": "ns-uid"}}
+
+            @staticmethod
+            def projects(name):
+                return [
+                    {"metadata": {"name": "a", "uid": "aaaaaaaa-1"}},
+                    {"metadata": {"name": "b", "uid": "bbbbbbbb-2"}},
+                ]
+
+        with pytest.raises(ValueError) as excinfo:
+            enrollment._verify_project(Kube(), self._root())
+        message = str(excinfo.value)
+        assert "count=2" in message
+        assert "a@aaaaaaaa" in message and "b@bbbbbbbb" in message

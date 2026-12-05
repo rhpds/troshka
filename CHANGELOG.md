@@ -585,4 +585,7 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   third-party errors are reported by exception class only, so the admin view
   stops hiding every cause behind one generic "retry required" string. Cleanup
   retries also keep a longer bounded runway before they stop for operator
-  attention.
+  attention. The project-identity check now distinguishes an absent
+  TroshkaProject from duplicate ones and reports the namespace, count and UIDs,
+  instead of one "ambiguous" message that sent investigations after duplicates
+  that did not exist.

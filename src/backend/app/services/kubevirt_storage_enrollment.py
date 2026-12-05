@@ -247,7 +247,20 @@ def _verify_project(kube, root):
         raise ValueError("namespace identity mismatch")
     projects = kube.projects(root.namespace)
     if len(projects) != 1:
-        raise ValueError("ambiguous TroshkaProject identity")
+        # Distinguish "absent" from "duplicated". The old single message sent
+        # investigations looking for duplicate CRs when the list was empty.
+        shown = (
+            ", ".join(
+                f"{p.get('metadata', {}).get('name')}"
+                f"@{str(p.get('metadata', {}).get('uid'))[:8]}"
+                for p in projects[:3]
+            )
+            or "none"
+        )
+        raise ValueError(
+            f"TroshkaProject identity is not unique in {root.namespace}: "
+            f"count={len(projects)} [{shown}]"
+        )
     project = projects[0]
     generation = project.get("metadata", {}).get("generation")
     if root.deployment_generation is not None and (
