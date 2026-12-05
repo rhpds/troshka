@@ -599,4 +599,8 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   itself rather than to the storage snapshot. Each reconcile tick now logs which
   waiting branch it stopped at (awaiting ACK, VMs not yet absent, own CRs not
   yet absent, and so on), so a teardown that keeps succeeding without advancing
-  is diagnosable instead of appearing as a phase that never changes.
+  is diagnosable instead of appearing as a phase that never changes. Publication
+  now sizes its freshness margin from the configured verification budget rather
+  than from the post-check duration: the snapshot timestamp is stamped partway
+  through verification, so the observed age at publication approaches a whole
+  scan and a 60-second margin could never hold on a large namespace.

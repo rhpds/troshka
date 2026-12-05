@@ -1144,11 +1144,16 @@ def reconcile(cleanup_id):
     if not redis.set(key, job.id, nx=True, ex=timeout + 60):
         # A lease left by a killed worker makes every later tick a silent no-op
         # that RQ still records as success. Say so instead of vanishing.
+        holder, remaining = None, None
+        try:
+            holder, remaining = redis.get(key), redis.ttl(key)
+        except Exception:  # noqa: BLE001 - diagnostics must never break a tick
+            pass
         logger.info(
             "cleanup %s skipped: executing lease held by %s (ttl=%ss)",
             str(cleanup_id)[:8],
-            redis.get(key),
-            redis.ttl(key),
+            holder,
+            remaining,
         )
         return
     try:

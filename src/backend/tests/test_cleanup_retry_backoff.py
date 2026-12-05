@@ -7,7 +7,6 @@ cap, and a publication margin that charges a slow fence recheck to the recheck
 rather than to the storage snapshot.
 """
 
-import datetime
 from unittest.mock import patch
 
 import pytest
@@ -114,24 +113,21 @@ def test_skipped_dispatch_does_not_persist_an_attempt():
     assert redis.get(cleanup._retry_key("cid")) is None
 
 
-def test_publish_freshness_charges_the_recheck_not_the_snapshot():
+def test_publish_freshness_covers_one_scan_budget(monkeypatch):
     from app.services import native_cleanup_storage as storage
     from app.services import native_origin_custody as custody
 
-    now = {"at": datetime.datetime(2026, 12, 4, 12, 0, tzinfo=datetime.UTC)}
-    started = now["at"]
-    now["at"] = started + datetime.timedelta(seconds=150)
+    class Config:
+        @staticmethod
+        def get(key, default=None):
+            return (
+                900 if key == "native_origin.verification_timeout_seconds" else default
+            )
 
-    class Clock(datetime.datetime):
-        @classmethod
-        def now(cls, tz=None):  # noqa: ARG003 - fixed clock
-            return now["at"]
-
-    with patch.object(storage, "datetime", Clock):
-        margin = storage._publish_freshness(started)
-
-    # 150 s of fence recheck does not eat the snapshot's own 60 s margin.
-    assert margin == custody.PUBLISH_FRESHNESS_SECONDS + 150
+    monkeypatch.setattr("app.core.config.config", Config)
+    margin = storage._publish_freshness()
+    assert margin == custody.PUBLISH_FRESHNESS_SECONDS + 900
+    # Still inside the hard ceiling every caller is clamped to.
     assert custody.publication_freshness(margin) == margin
 
 

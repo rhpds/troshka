@@ -3,7 +3,6 @@
 import json
 import logging
 from copy import deepcopy
-from datetime import UTC, datetime
 from typing import cast
 
 from app.models.native_deployment_origin import NativeDeploymentOriginActive
@@ -214,18 +213,21 @@ def _same_inventory(before, after):
     )
 
 
-def _publish_freshness(recheck_started):
-    """Publication margin for a snapshot taken before the fence recheck.
+def _publish_freshness():
+    """Publication margin covering one full retention scan plus publication.
 
-    ``custody.apply`` refuses a snapshot older than its freshness margin. The
-    mandatory recheck that runs *after* the storage snapshot (full inventory
-    re-list plus producer fence ACK) is bounded by the observation budget, not
-    by that margin, so charging the recheck's duration to the snapshot made
-    publication fail deterministically on a large namespace. Extend the margin
-    by the recheck's own duration; ``apply`` still caps the result.
+    ``verify_configured`` stamps ``verified_at`` when the storage facts were
+    gathered, but the remaining verification work runs after that point, so the
+    age observed at publication legitimately approaches the whole configured
+    scan budget rather than just the post-snapshot recheck. Bound the margin by
+    that budget: a snapshot may be as old as the scan we allowed, and no older.
+    The recheck below is what proves nothing changed; this only stops a snapshot
+    from being reused across separate jobs.
     """
-    elapsed = (datetime.now(UTC) - recheck_started).total_seconds()
-    return custody.PUBLISH_FRESHNESS_SECONDS + max(0.0, elapsed)
+    from app.core.config import config
+
+    budget = float(config.get("native_origin.verification_timeout_seconds", 900))
+    return custody.PUBLISH_FRESHNESS_SECONDS + budget
 
 
 def recover(db, api, work):
@@ -241,9 +243,6 @@ def recover(db, api, work):
     )
     db.commit()
     verified = custody.verify_configured(prepared)
-    # Charge the post-snapshot recheck below to its own budget, not to the
-    # snapshot freshness margin measured from ``verified.verified_at``.
-    recheck_started = datetime.now(UTC)
     # Storage verification owns a separate, potentially longer deadline. Start
     # exactly one new bounded read phase for the full inventory and fence
     # recheck; never renew its budget during pagination or qualification.
@@ -268,9 +267,7 @@ def recover(db, api, work):
     )
     # apply revalidates the exact request, canonical identity, enrollment,
     # cancellation and producer fences under target/domain/identity locks.
-    row = custody.apply(
-        db, verified, max_age_seconds=_publish_freshness(recheck_started)
-    )
+    row = custody.apply(db, verified, max_age_seconds=_publish_freshness())
     project = db.get(Project, str(work.authority.project_id))
     selected, liabilities = cast(
         tuple[authority.CleanupAuthority, authority.StorageLiabilities],
