@@ -917,6 +917,28 @@ def _collect_queue_info(r):
     return queues_info
 
 
+_WORKER_CACHE_TTL = 6.0
+_worker_cache: dict = {"at": 0.0, "value": None, "valid": False}
+
+
+def _collect_worker_info_cached(r):
+    """Short-TTL cache around ``_collect_worker_info``.
+
+    Every worker costs three Redis round-trips (its hash, its state, its current
+    job id). With a 100-replica fleet that is ~400 round-trips per request, which
+    became the whole cost of this endpoint once the keyspace walk was removed:
+    rq builds one Worker object per replica, so it is CPU-bound in the API
+    process, not Redis. The admin page polls every 5s, so the window must exceed
+    that poll or every request misses.
+    """
+    now = time.monotonic()
+    if _worker_cache["valid"] and now - _worker_cache["at"] < _WORKER_CACHE_TTL:
+        return _worker_cache["value"]
+    value = _collect_worker_info(r)
+    _worker_cache.update(at=now, value=value, valid=True)
+    return value
+
+
 def _collect_worker_info(r):
     """Collect status info for all RQ workers."""
     from rq import Worker
@@ -1094,7 +1116,7 @@ def queue_status(user: AdminUser):
     from app.core.redis import get_redis, get_redis_raw
 
     r = get_redis_raw()
-    workers = _collect_worker_info(r)
+    workers = _collect_worker_info_cached(r)
 
     # DB-capacity-aware scaling info (Kubernetes only, short-TTL cached so the
     # 5s admin poll does not hit 4 Deployment GETs + SHOW max_connections each

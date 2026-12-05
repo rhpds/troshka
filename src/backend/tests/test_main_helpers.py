@@ -2149,3 +2149,48 @@ class TestLifespan:
                     pass
 
         asyncio.run(_run())
+
+
+class TestCollectWorkerInfoCache:
+    """The 100-replica fleet costs ~400 Redis round-trips per enumeration."""
+
+    def test_reuses_value_within_ttl(self):
+        from app import main
+
+        main._worker_cache.update(at=0.0, value=None, valid=False)
+        with patch.object(
+            main, "_collect_worker_info", return_value=[{"name": "w"}]
+        ) as collect:
+            with patch.object(
+                main.time, "monotonic", side_effect=[100.0, 101.0, 102.0]
+            ):
+                assert main._collect_worker_info_cached(object()) == [{"name": "w"}]
+                assert main._collect_worker_info_cached(object()) == [{"name": "w"}]
+                assert main._collect_worker_info_cached(object()) == [{"name": "w"}]
+        assert collect.call_count == 1
+
+    def test_recollects_after_ttl(self):
+        from app import main
+
+        main._worker_cache.update(at=0.0, value=None, valid=False)
+        with patch.object(
+            main, "_collect_worker_info", side_effect=[[{"name": "a"}], [{"name": "b"}]]
+        ) as collect:
+            with patch.object(
+                main.time,
+                "monotonic",
+                side_effect=[100.0, 100.0 + main._WORKER_CACHE_TTL + 1],
+            ):
+                assert main._collect_worker_info_cached(object()) == [{"name": "a"}]
+                assert main._collect_worker_info_cached(object()) == [{"name": "b"}]
+        assert collect.call_count == 2
+
+    def test_empty_fleet_is_cached_too(self):
+        from app import main
+
+        main._worker_cache.update(at=0.0, value=None, valid=False)
+        with patch.object(main, "_collect_worker_info", return_value=[]) as collect:
+            with patch.object(main.time, "monotonic", side_effect=[100.0, 101.0]):
+                assert main._collect_worker_info_cached(object()) == []
+                assert main._collect_worker_info_cached(object()) == []
+        assert collect.call_count == 1

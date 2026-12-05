@@ -93,6 +93,21 @@ def isolated_quota_observation_transport(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def isolated_admin_queue_caches():
+    """Reset the queue-status module caches between tests.
+
+    ``_worker_cache``/``_scaling_cache`` are process-lifetime caches in
+    ``app.main`` so a 100-replica fleet is not re-enumerated on every 5s poll.
+    Tests assert on fresh enumeration, so each test must start cold.
+    """
+    from app import main
+
+    main._worker_cache.update(at=0.0, value=None, valid=False)
+    main._scaling_cache.update(at=0.0, value=None, valid=False)
+    yield
+
+
 # Live/real-install tests legitimately run long (a tier2 OCP install is ~30-60
 # min), so exempt them from the default per-test timeout. Everything else keeps
 # the timeout as a guardrail: an accidental real network call (e.g. a troshkad

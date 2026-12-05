@@ -567,7 +567,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   result and failure TTL, so failed entries finally age out of the registry and
   result streams stop accumulating without an expiry. `scripts/prune_failed_jobs.py`
   adds a dry-run-first purge for an existing backlog, keeping one newest failure
-  per cleanup by default.
+  per cleanup by default. Worker enumeration (one RQ `Worker` object per
+  replica) is now cached for slightly longer than the page's poll interval, so a
+  large idle fleet no longer makes every poll rebuild the whole worker table.
 - A native cleanup that cannot make progress no longer re-enqueues every minute
   forever. Teardown retries now back off exponentially per cleanup (60 s doubling
   to a one-hour cap, resetting whenever the teardown advances a phase) and stop
