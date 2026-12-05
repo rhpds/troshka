@@ -610,4 +610,8 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   minute instead of stalling the teardown for an hour and burning an attempt. A
   tick that completes also resets the backoff, because teardown advances one
   bounded step at a time (publish marker, obtain ACK, seal coverage, delete VMs)
-  and each step was otherwise paying the failure backoff.
+  and each step was otherwise paying the failure backoff. A domain-bound
+  teardown that cannot seal its storage coverage now asks the collector for one
+  cleanup-priority scan: that branch never ran the inline verification, so with
+  routine collection disabled nothing could ever produce the observation the
+  seal requires and the project waited indefinitely while holding no real debt.

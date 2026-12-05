@@ -458,3 +458,52 @@ class TestMarkerDiff:
         same = {"version": 1, "operator": {"uid": "x"}}
         assert cleanup._marker_diff(same, dict(same)) == []
         assert cleanup._marker_diff(None, same) == ["<no stored marker>"]
+
+
+class TestSealWithCollection:
+    """A domain-bound teardown must ask for the observation seal() needs."""
+
+    def test_requests_collection_when_coverage_is_missing(self):
+        from app.schemas.quota import AccountingUnavailable
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        calls = []
+
+        def seal(db, api, work):
+            raise AccountingUnavailable(
+                "Verified storage coverage required before destructive cleanup"
+            )
+
+        work = type("W", (), {"id": "cleanup-1", "authority": object()})()
+        with patch.object(
+            cleanup, "request_settlement_collection", return_value=True
+        ) as req:
+            with pytest.raises(AccountingUnavailable):
+                cleanup._seal_with_collection(None, None, work, seal, lambda w: None)
+        req.assert_called_once()
+        calls.append(1)
+
+    def test_does_not_request_when_seal_succeeds(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        work = type("W", (), {"id": "cleanup-1"})()
+        with patch.object(cleanup, "request_settlement_collection") as req:
+            assert (
+                cleanup._seal_with_collection(
+                    None, None, work, lambda d, a, w: "sealed", None
+                )
+                == "sealed"
+            )
+        req.assert_not_called()
+
+    def test_real_debt_still_propagates(self):
+        from app.schemas.quota import AccountingUnavailable
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        def seal(db, api, work):
+            raise AccountingUnavailable("pending_pvc:abc")
+
+        work = type("W", (), {"id": "c"})()
+        with patch.object(cleanup, "request_settlement_collection", return_value=True):
+            with pytest.raises(AccountingUnavailable):
+                cleanup._seal_with_collection(None, None, work, seal, None)

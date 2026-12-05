@@ -1059,6 +1059,28 @@ def _soft_recovery_failure(error):
     return any(token in message for token in _SOFT_RECOVERY_TOKENS)
 
 
+def _seal_with_collection(db, api, work, seal, require_coverage):
+    """Seal the teardown map, asking the collector for coverage if it is missing.
+
+    This branch never runs the inline custody verify, and routine collection is
+    disabled, so nothing would ever produce the storage observation ``seal()``
+    needs - a domain-bound teardown could wait forever while holding no actual
+    debt. Request one cleanup-priority scan and let the next tick seal; a real
+    debt still fails after that.
+    """
+    from app.schemas.quota import AccountingUnavailable
+
+    try:
+        return seal(db, api, work)
+    except AccountingUnavailable:
+        if request_settlement_collection(work):
+            logger.info(
+                "cleanup %s requested a storage collection to seal coverage",
+                str(work.id)[:8],
+            )
+        raise
+
+
 def _ensure_teardown_coverage(db, api, work):
     """Retain or seal storage coverage before VM/CR/NS drain.
 
@@ -1077,13 +1099,8 @@ def _ensure_teardown_coverage(db, api, work):
 
     work = _retain_inventory(db, api, work)
 
-    if work.authority.domain_id is not None:
-        work = seal(db, api, work)
-        require_coverage(work)
-        return work
-
-    if work.authority.source_kind != "origin":
-        work = seal(db, api, work)
+    if work.authority.domain_id is not None or work.authority.source_kind != "origin":
+        work = _seal_with_collection(db, api, work, seal, require_coverage)
         require_coverage(work)
         return work
 
