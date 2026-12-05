@@ -577,4 +577,7 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   endless failed-job stream. Storage-custody publication also no longer fails
   deterministically on a slow cluster: the mandatory post-snapshot fence recheck
   is charged to its own budget instead of the storage snapshot's freshness
-  margin, with a hard ceiling so an old snapshot can never be published.
+  margin, with a hard ceiling so an old snapshot can never be published. The
+  post-retention inventory recheck now names what moved: a mismatch still blocks
+  the teardown, but the log records which resources were added, removed or
+  changed instead of failing with an opaque error.

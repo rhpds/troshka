@@ -1,6 +1,7 @@
 """Retain real storage custody before teardown, including fenced legacy work."""
 
 import json
+import logging
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import cast
@@ -11,6 +12,13 @@ from app.services import native_cleanup_authority as authority
 from app.services import native_deployment_origin as origin
 from app.services import native_origin_custody as custody
 from app.services.kubevirt_storage_enrollment import digest
+
+logger = logging.getLogger(__name__)
+
+# Diagnostics only: the retention recheck keeps exactly one bounded read phase
+# (a deliberate invariant), so a mismatch fails the reconcile. Name what moved so
+# the cause is visible instead of an opaque error.
+INVENTORY_DIFF_SAMPLE = 5
 
 
 def require_coverage(work):
@@ -170,6 +178,34 @@ def _comparison_object(row):
     return value
 
 
+def _row_identity(row):
+    meta = row.get("metadata", {})
+    return (str(row.get("kind")), str(meta.get("namespace")), str(meta.get("name")))
+
+
+def _inventory_diff(before, after):
+    """Bounded, name-only summary of what moved between two inventory reads.
+
+    Never includes status bodies or spec values: the point is to name the
+    resources that churned so the next failure is diagnosable from the log.
+    """
+    old = {_row_identity(row): digest(_comparison_object(row)) for row in before}
+    new = {_row_identity(row): digest(_comparison_object(row)) for row in after}
+    added = sorted(set(new) - set(old))
+    removed = sorted(set(old) - set(new))
+    changed = sorted(k for k in set(old) & set(new) if old[k] != new[k])
+    parts = [
+        f"{label}={[k[2] for k in keys[:INVENTORY_DIFF_SAMPLE]]}"
+        for label, keys in (
+            ("added", added),
+            ("removed", removed),
+            ("changed", changed),
+        )
+        if keys
+    ]
+    return "; ".join(parts) or "no digest difference"
+
+
 def _same_inventory(before, after):
     # LIST order and API write bookkeeping are not custody identities. All
     # remaining fields, including every storage/producer status fact, stay exact.
@@ -212,10 +248,15 @@ def recover(db, api, work):
     # exactly one new bounded read phase for the full inventory and fence
     # recheck; never renew its budget during pagination or qualification.
     api = api.new_observation()
+    current = cleanup._required_inventory(api, work.authority.namespace)
+    if not _same_inventory(inventory, current):
+        logger.warning(
+            "Cleanup %s inventory changed during storage retention: %s",
+            str(work.id)[:8],
+            _inventory_diff(inventory, current),
+        )
     origin.require(
-        _same_inventory(
-            inventory, cleanup._required_inventory(api, work.authority.namespace)
-        ),
+        _same_inventory(inventory, current),
         "Cleanup resources changed during storage retention",
     )
     namespace = cleanup._namespace(api, work.authority)

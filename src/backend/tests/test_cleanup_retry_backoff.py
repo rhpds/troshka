@@ -149,3 +149,47 @@ def test_publication_freshness_is_bounded(requested, expected):
     from app.services import native_origin_custody as custody
 
     assert custody.publication_freshness(requested) == expected
+
+
+class TestInventoryDiff:
+    """The retention recheck keeps one bounded read phase, so a mismatch fails
+    the reconcile. The log must say which resources moved."""
+
+    @staticmethod
+    def _row(name, kind="TroshkaVM", status=None):
+        return {
+            "kind": kind,
+            "metadata": {"name": name, "namespace": "troshka-x", "uid": "u1"},
+            "spec": {"a": 1},
+            "status": status or {"state": "Ready"},
+        }
+
+    def test_identical_inventories_report_no_difference(self):
+        from app.services import native_cleanup_storage as storage
+
+        rows = [self._row("vm-a")]
+        assert storage._inventory_diff(rows, rows) == "no digest difference"
+
+    def test_names_added_removed_and_changed(self):
+        from app.services import native_cleanup_storage as storage
+
+        before = [self._row("vm-a"), self._row("vm-gone")]
+        after = [
+            self._row("vm-a", status={"state": "Reconfiguring"}),
+            self._row("vm-new"),
+        ]
+        diff = storage._inventory_diff(before, after)
+        assert "added=['vm-new']" in diff
+        assert "removed=['vm-gone']" in diff
+        assert "changed=['vm-a']" in diff
+
+    def test_bookkeeping_only_churn_is_not_a_change(self):
+        from app.services import native_cleanup_storage as storage
+
+        # resourceVersion/managedFields are already excluded from comparison.
+        before = [self._row("vm-a")]
+        after = [self._row("vm-a")]
+        after[0]["metadata"]["resourceVersion"] = "999"
+        after[0]["metadata"]["managedFields"] = [{"manager": "kopf"}]
+        assert storage._same_inventory(before, after)
+        assert storage._inventory_diff(before, after) == "no digest difference"
