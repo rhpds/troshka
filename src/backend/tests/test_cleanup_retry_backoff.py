@@ -363,3 +363,44 @@ class TestRetiredPinRoots:
         ):
             with _pytest.raises(ValueError):
                 custody._require_live_identities(None, [stored], "live-1")
+
+
+class TestTransientContention:
+    """A read race must not consume exponential backoff."""
+
+    def test_classification(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        assert cleanup.is_transient_contention("Origin enrollment predecessor changed")
+        assert cleanup.is_transient_contention(
+            "Cleanup resources changed during storage retention"
+        )
+        assert cleanup.is_transient_contention("Origin verification must be fresh")
+        assert not cleanup.is_transient_contention("bmc_media_attachment_changed")
+        assert not cleanup.is_transient_contention("")
+
+    def test_transient_retries_quickly_and_keeps_the_attempt_count(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        redis = RedisMemory()
+        redis.set(cleanup._transient_key("cid"), "1", ex=600)
+        assert _dispatch(redis, [("cid", "fencing")])[0] == 1
+        # 60s poll, and no attempt recorded.
+        assert redis.values["native:namespace-cleanup:cid"][1] - redis.now == (
+            cleanup.TRANSIENT_RETRY_SECONDS
+        )
+        assert redis.get(cleanup._retry_key("cid")) is None
+
+    def test_transient_bypasses_the_attempt_cap(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        redis = RedisMemory()
+        # Pretend backoff had already exhausted this scope.
+        redis.set(
+            cleanup._retry_key("cid"),
+            f"fencing|{cleanup.CLEANUP_MAX_ATTEMPTS + 1}",
+            ex=600,
+        )
+        assert _dispatch(redis, [("cid", "fencing")])[0] == 0
+        redis.set(cleanup._transient_key("cid"), "1", ex=600)
+        assert _dispatch(redis, [("cid", "fencing")])[0] == 1

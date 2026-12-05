@@ -47,6 +47,22 @@ SETTLEMENT_MAX_BACKOFF_SECONDS = 60
 # Retry bookkeeping outlives a job, a restart and a rolling deploy.
 RETRY_STATE_TTL_SECONDS = 7 * 24 * 3600
 _SETTLEMENT_PHASES = frozenset({"namespace_absent", "orphan_reclaim", "settled"})
+
+# Failures that mean "the cluster moved while we were looking", not "this scope
+# is broken". The retention scan takes minutes, so these are expected to fire
+# occasionally; retrying promptly is correct, and penalising them with the
+# exponential backoff turns a one-minute race into an hour-long stall.
+TRANSIENT_CONTENTION_TOKENS = (
+    "Origin enrollment predecessor changed",
+    "Origin enrollment predecessor digest changed",
+    "Cleanup resources changed during storage retention",
+    "Origin verification must be fresh",
+    "Origin prepared project identity changed",
+    "Cleanup storage scope predecessor changed",
+    "Origin request not independently prepared",
+)
+TRANSIENT_RETRY_SECONDS = 60
+TRANSIENT_FLAG_TTL_SECONDS = 600
 _exhausted_logged: set[str] = set()
 
 
@@ -1205,6 +1221,20 @@ def _reconcile(cleanup_id):
             reason = _failure_reason(error)
             _save(db, work, last_error=reason)
             db.commit()
+            if is_transient_contention(reason):
+                # Retry soon and do not consume backoff for a read race.
+                try:
+                    from app.core.redis import get_redis_raw
+
+                    get_redis_raw().set(
+                        _transient_key(cleanup_id),
+                        "1",
+                        ex=TRANSIENT_FLAG_TTL_SECONDS,
+                    )
+                except Exception:  # noqa: BLE001 - never mask the original failure
+                    logger.warning(
+                        "cleanup %s could not mark transient", str(cleanup_id)[:8]
+                    )
             if work.phase in {"namespace_absent", "orphan_reclaim"}:
                 # Keep polling orphan reclaim; optional collector audit may still help.
                 request_settlement_collection(work)
@@ -1233,6 +1263,16 @@ def _failure_reason(error):
         if text:
             return text[:_MAX_REASON_LENGTH]
     return f"{type(error).__name__}: cleanup did not complete; retry required"
+
+
+def is_transient_contention(reason):
+    """Whether a failure is a read-race rather than a broken scope."""
+    text = str(reason or "")
+    return any(token in text for token in TRANSIENT_CONTENTION_TOKENS)
+
+
+def _transient_key(cleanup_id):
+    return "native:namespace-cleanup:" + str(cleanup_id) + ":transient"
 
 
 def _retry_key(cleanup_id):
@@ -1310,14 +1350,17 @@ def dispatch_pending(redis, pending):
         key = "native:namespace-cleanup:" + cleanup_id
         if redis.get(key + ":executing") is not None:
             continue
+        transient = redis.get(_transient_key(cleanup_id)) is not None
         attempt = _attempt_state(redis, cleanup_id, phase)
-        if _retries_exhausted(cleanup_id, phase, attempt):
-            continue
-        if attempt > CLEANUP_MAX_ATTEMPTS:
-            continue
-        ttl = backoff_seconds(phase, attempt)
+        if not transient:
+            if _retries_exhausted(cleanup_id, phase, attempt):
+                continue
+            if attempt > CLEANUP_MAX_ATTEMPTS:
+                continue
+        ttl = TRANSIENT_RETRY_SECONDS if transient else backoff_seconds(phase, attempt)
         if redis.set(key, "queued", nx=True, ex=ttl):
-            _record_attempt(redis, cleanup_id, phase, attempt)
+            if not transient:
+                _record_attempt(redis, cleanup_id, phase, attempt)
             enqueue_job(reconcile, cleanup_id, job_timeout=CLEANUP_JOB_TIMEOUT)
             count += 1
     return count

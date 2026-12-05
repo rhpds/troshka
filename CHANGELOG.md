@@ -603,4 +603,8 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   now sizes its freshness margin from the configured verification budget rather
   than from the post-check duration: the snapshot timestamp is stamped partway
   through verification, so the observed age at publication approaches a whole
-  scan and a 60-second margin could never hold on a large namespace.
+  scan and a 60-second margin could never hold on a large namespace. Failures
+  caused by the cluster moving during a scan (a superseded enrollment, a changed
+  inventory, an aged snapshot) are now classified as transient: they retry after
+  a minute and do not consume the exponential backoff, so a read race costs one
+  minute instead of stalling the teardown for an hour and burning an attempt.
