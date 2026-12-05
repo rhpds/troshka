@@ -562,7 +562,13 @@ def test_pin_drift_reports_tag_and_revision(release):
     assert release.pin_drift(app, "vold", {"backend": "sha256:new"}) == []
 
 
-def test_pin_concurrency_conflict_is_not_retried(release, monkeypatch):
+def test_pin_concurrency_conflict_retries_then_raises(release, monkeypatch):
+    """A concurrent writer bumps resourceVersion between our read and the patch.
+
+    Image Updater and Argo self-heal touch these Applications continuously, so an
+    optimistic-lock conflict is transient, not a failed release. The pin re-reads
+    and retries within its bounded budget, and still surfaces if it persists.
+    """
     app = {"metadata": {"resourceVersion": "9"}, "spec": {"destination": {"namespace": "troshka"},
         "source": {"repoURL": "https://github.com/rhpds/troshka.git", "path": "deploy/helm", "targetRevision": "vold"}}}
     calls = []
@@ -576,7 +582,7 @@ def test_pin_concurrency_conflict_is_not_retried(release, monkeypatch):
     monkeypatch.setattr(release, "oc", oc)
     with pytest.raises(subprocess.CalledProcessError):
         release.pin_application_release("kc", "troshka", "vtest", [])
-    assert sum(args[0] == "patch" for args in calls) == 1
+    assert sum(args[0] == "patch" for args in calls) == release.PIN_SETTLE_ROUNDS
 
 
 def test_operator_digest_change_forces_rbac_even_after_undeployed_tag(release, monkeypatch):

@@ -618,4 +618,7 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   Collection jobs are no longer capped at fifteen minutes: a full scan of a large
   native namespace runs longer than that, so the worker was killed just before it
   produced the observation the seal waits for. The budget is now honoured up to
-  one hour, with prod configured for forty minutes.
+  one hour, with prod configured for forty minutes. The release tooling also
+  retries the Argo pin when a concurrent writer (Image Updater or Argo self-heal)
+  bumps the Application's resourceVersion between read and patch, instead of
+  failing the release mid-promotion and requiring a manual resume.

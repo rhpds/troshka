@@ -410,7 +410,21 @@ def pin_application_release(kc, namespace, tag, roles=None):
     pin_image_updaters(kc, namespace, tag, selected)
     drift = []
     for attempt in range(1, PIN_SETTLE_ROUNDS + 1):
-        drift = _pin_application_once(kc, namespace, tag, selected, expected, original_uid)
+        try:
+            drift = _pin_application_once(kc, namespace, tag, selected, expected, original_uid)
+        except subprocess.CalledProcessError:
+            # A concurrent writer (Image Updater, Argo self-heal) can bump the
+            # Application's resourceVersion between our read and the JSON-patch
+            # `test` op. That is an ordinary optimistic-lock conflict, not a
+            # failed release: re-read and retry within the same budget.
+            if attempt == PIN_SETTLE_ROUNDS:
+                raise
+            print(
+                f"Argo {namespace}: concurrent update while pinning; retrying",
+                flush=True,
+            )
+            _sleep(PIN_SETTLE_SECONDS)
+            continue
         if not drift:
             print(f"Argo {namespace}: Git and selected app images pinned to {tag}", flush=True)
             return
