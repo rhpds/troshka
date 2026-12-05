@@ -1211,6 +1211,7 @@ def _reconcile(cleanup_id):
                 from app.services.native_project_retirement import settle
 
                 settle(db, cleanup_id, api=api)
+            _reset_backoff(cleanup_id)
         except Exception as error:
             db.rollback()
             _, work = _locked(db, cleanup_id)
@@ -1273,6 +1274,22 @@ def is_transient_contention(reason):
 
 def _transient_key(cleanup_id):
     return "native:namespace-cleanup:" + str(cleanup_id) + ":transient"
+
+
+def _reset_backoff(cleanup_id):
+    """Clear backoff after a tick that completed.
+
+    Backoff exists to slow down *failures*. A tick that returned is making
+    progress one bounded step at a time (publish marker, obtain ACK, seal
+    coverage, delete VMs), so poll at the base interval instead of waiting out an
+    hour per step. Never raises: bookkeeping must not fail a good tick.
+    """
+    try:
+        from app.core.redis import get_redis_raw
+
+        get_redis_raw().delete(_retry_key(cleanup_id))
+    except Exception:  # noqa: BLE001 - bookkeeping is not worth a failed tick
+        logger.warning("cleanup %s could not reset retry state", str(cleanup_id)[:8])
 
 
 def _retry_key(cleanup_id):

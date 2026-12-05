@@ -404,3 +404,32 @@ class TestTransientContention:
         assert _dispatch(redis, [("cid", "fencing")])[0] == 0
         redis.set(cleanup._transient_key("cid"), "1", ex=600)
         assert _dispatch(redis, [("cid", "fencing")])[0] == 1
+
+
+class TestSuccessResetsBackoff:
+    """Only failures should back off; a progressing tick polls at the base rate."""
+
+    def test_successful_tick_clears_retry_state(self):
+        import redis as _redis
+
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        class FakeRedis:
+            def __init__(self):
+                self.deleted = []
+
+            def delete(self, *keys):
+                self.deleted.extend(keys)
+                return len(keys)
+
+        fake = FakeRedis()
+        with patch.object(_redis.Redis, "from_url", return_value=fake, create=True):
+            with patch("app.core.redis.get_redis_raw", return_value=fake):
+                cleanup._reset_backoff("cid-1")
+        assert fake.deleted == [cleanup._retry_key("cid-1")]
+
+    def test_reset_never_raises(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        with patch("app.core.redis.get_redis_raw", side_effect=RuntimeError("down")):
+            cleanup._reset_backoff("cid-1")

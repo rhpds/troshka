@@ -607,4 +607,7 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   caused by the cluster moving during a scan (a superseded enrollment, a changed
   inventory, an aged snapshot) are now classified as transient: they retry after
   a minute and do not consume the exponential backoff, so a read race costs one
-  minute instead of stalling the teardown for an hour and burning an attempt.
+  minute instead of stalling the teardown for an hour and burning an attempt. A
+  tick that completes also resets the backoff, because teardown advances one
+  bounded step at a time (publish marker, obtain ACK, seal coverage, delete VMs)
+  and each step was otherwise paying the failure backoff.
