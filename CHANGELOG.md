@@ -596,4 +596,7 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   snapshot merely because the mandatory post-snapshot recheck took longer than
   ten minutes: the bound now covers the slowest legitimate recheck instead of
   the fastest, and the producer-receipt path charges its own live recheck to
-  itself rather than to the storage snapshot.
+  itself rather than to the storage snapshot. Each reconcile tick now logs which
+  waiting branch it stopped at (awaiting ACK, VMs not yet absent, own CRs not
+  yet absent, and so on), so a teardown that keeps succeeding without advancing
+  is diagnosable instead of appearing as a phase that never changes.

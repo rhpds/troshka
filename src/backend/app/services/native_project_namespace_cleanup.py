@@ -876,6 +876,21 @@ def _delete_namespace(db, api, work):
     return work
 
 
+def _waiting(work, reason):
+    """Record where one tick stopped, so a stuck teardown is observable.
+
+    Every branch below is a legitimate "not yet"; without this the only signal an
+    operator has is a phase that never changes.
+    """
+    logger.info(
+        "cleanup %s phase=%s waiting: %s",
+        str(work.id)[:8],
+        work.phase,
+        reason,
+    )
+    return work
+
+
 def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
     work = load(db.get(State, cleanup_id))
     # Adopt a late sealed root before the strict predecessor lock; otherwise a
@@ -891,7 +906,7 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
         "settled",
         "finalized",
     }:
-        return work
+        return _waiting(work, "terminal phase")
     # Local authority validation can outlast a remote observation budget. Start
     # the bounded provider phase only after its database transaction has ended.
     api = api.new_observation()
@@ -919,19 +934,23 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
             last_error="Namespace absent; releasing project and reclaiming known orphans",
         )
         db.commit()
-        return work
+        return _waiting(work, "namespace absent; recorded absence")
     if namespace["metadata"].get("deletionTimestamp"):
         origin.require(
             work.phase == "namespace_delete_requested",
             "Unexpected namespace termination",
         )
-        return work
+        return _waiting(work, "namespace already terminating")
     if work.marker is None or ANNOTATION not in namespace["metadata"].get(
         "annotations", {}
     ):
+        logger.info("cleanup %s waiting: publishing marker", str(work.id)[:8])
         return _publish_marker(db, api, work, namespace, operator_namespace)
     published = json.loads(namespace["metadata"]["annotations"][ANNOTATION])
     if published != work.marker and _marker_predecessor(db, work, published):
+        logger.info(
+            "cleanup %s waiting: republishing marker predecessor", str(work.id)[:8]
+        )
         return _publish_marker(db, api, work, namespace, operator_namespace)
     pins, identity = api.operator_profile(
         operator_namespace, work.authority.cluster_uid
@@ -948,6 +967,9 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
     if TYPE_CHECKING:
         assert namespace is not None
     if _marker(work, pins, identity) != work.marker:
+        logger.info(
+            "cleanup %s waiting: operator recovery changed marker", str(work.id)[:8]
+        )
         return _publish_marker(db, api, work, namespace, operator_namespace)
     if not _acknowledged(api, work, namespace):
         # Raw event handlers add no finalizer and have no durable retry. A new
@@ -960,17 +982,19 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
             namespace["metadata"]["resourceVersion"],
             annotations,
         )
-        return work
+        return _waiting(work, "awaiting operator ACK")
     work = _ensure_teardown_coverage(db, api, work)
     # Custody recovery changes the authority covered by the marker. Publish its
     # successor and obtain a new ACK on later ticks before any destructive phase.
     if _marker(work, pins, identity) != work.marker:
-        return work
+        return _waiting(work, "teardown coverage changed marker")
     work, empty = _remove_vms(db, api, work)
     if not empty:
-        return work
+        return _waiting(work, "VMs not yet absent")
     work, empty = _remove_own_crs(db, api, work)
-    return _delete_namespace(db, api, work) if empty else work
+    if not empty:
+        return _waiting(work, "own CRs not yet absent")
+    return _delete_namespace(db, api, work)
 
 
 _SOFT_RECOVERY_TOKENS = (
