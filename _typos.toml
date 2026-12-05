@@ -4,6 +4,12 @@ Dout = "Dout"
 # "Cach" is used as a substring match for cache progress messages
 Cach = "Cach"
 
+[files]
+# The 2026-12-04 deletion incident log records live Kubernetes/Redfish resource
+# names verbatim; the checker rewrites them into different identifiers
+# (net-ded0ca3b -> net-dead0ca3b), which falsifies recorded evidence.
+extend-exclude = ["docs/dev/project-deletion-incident-2026-12-04.md"]
+
 [type.git-history]
 # Preserve verbatim historical subjects and Git hashes in the generated archive.
 extend-glob = ["changelog-history.md"]

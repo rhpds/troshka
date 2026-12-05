@@ -881,61 +881,198 @@ class TestCollectWorkerInfo:
 # 10. _collect_inflight_deploys
 # ---------------------------------------------------------------------------
 class TestCollectInflightDeploys:
-    def test_returns_host_counts(self):
-        """Returns dict of truncated host_id -> count for positive counts."""
+    """The reader must use the explicit host-id index, never a keyspace SCAN."""
+
+    def test_returns_counts_from_index_without_scanning(self):
         from app.main import _collect_inflight_deploys
+        from app.services.placement import INFLIGHT_INDEX_SENTINEL
 
         r = MagicMock()
+        r.smembers.return_value = {
+            INFLIGHT_INDEX_SENTINEL,
+            "aaaa1111-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "ffff2222-bbbb-cccc-dddd-eeeeeeeeeeee",
+        }
+        r.mget.return_value = ["3", "1"]
+
+        result = _collect_inflight_deploys(r)
+
+        assert result == {"aaaa1111": 3, "ffff2222": 1}
+        r.scan_iter.assert_not_called()
+        r.smembers.assert_called_once_with("inflight_tracker:deploys")
+        r.mget.assert_called_once()
+        keys = r.mget.call_args.args[0]
+        assert keys == [
+            "inflight:deploys:aaaa1111-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "inflight:deploys:ffff2222-bbbb-cccc-dddd-eeeeeeeeeeee",
+        ]
+
+    def test_indexed_but_empty_returns_empty_without_scanning(self):
+        """A sentinel-only index means 'already indexed, nothing inflight'."""
+        from app.main import _collect_inflight_deploys
+        from app.services.placement import INFLIGHT_INDEX_SENTINEL
+
+        r = MagicMock()
+        r.smembers.return_value = {INFLIGHT_INDEX_SENTINEL}
+
+        assert _collect_inflight_deploys(r) == {}
+        r.scan_iter.assert_not_called()
+        r.mget.assert_not_called()
+
+    def test_missing_index_seeds_with_bounded_scan(self):
+        """No index yet: one bounded scan (COUNT=1000), then MGET, then seed."""
+        from app.main import _collect_inflight_deploys
+        from app.services.placement import INFLIGHT_INDEX_KEY, INFLIGHT_INDEX_SENTINEL
+
+        r = MagicMock()
+        r.smembers.return_value = set()
         r.scan_iter.return_value = [
             "inflight:deploys:aaaa1111-bbbb-cccc-dddd-eeeeeeeeeeee",
             "inflight:deploys:ffff2222-bbbb-cccc-dddd-eeeeeeeeeeee",
         ]
-        r.get.side_effect = ["3", "1"]
+        r.mget.return_value = ["2", "1"]
 
         result = _collect_inflight_deploys(r)
-        assert result == {"aaaa1111": 3, "ffff2222": 1}
 
-    def test_zero_count_excluded(self):
-        """Hosts with count 0 are excluded from the result."""
+        assert result == {"aaaa1111": 2, "ffff2222": 1}
+        r.scan_iter.assert_called_once_with("inflight:deploys:*", count=1000)
+        r.sadd.assert_called_once_with(
+            INFLIGHT_INDEX_KEY,
+            "aaaa1111-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "ffff2222-bbbb-cccc-dddd-eeeeeeeeeeee",
+        )
+        assert INFLIGHT_INDEX_SENTINEL not in r.sadd.call_args.args
+
+    def test_missing_index_and_empty_keyspace_seeds_sentinel(self):
         from app.main import _collect_inflight_deploys
+        from app.services.placement import INFLIGHT_INDEX_KEY, INFLIGHT_INDEX_SENTINEL
 
         r = MagicMock()
-        r.scan_iter.return_value = ["inflight:deploys:aaaa1111-rest"]
-        r.get.return_value = "0"
-
-        result = _collect_inflight_deploys(r)
-        assert result == {}
-
-    def test_empty_scan_returns_empty(self):
-        """No inflight keys returns an empty dict."""
-        from app.main import _collect_inflight_deploys
-
-        r = MagicMock()
+        r.smembers.return_value = set()
         r.scan_iter.return_value = []
 
-        result = _collect_inflight_deploys(r)
-        assert result == {}
+        assert _collect_inflight_deploys(r) == {}
+        r.sadd.assert_called_once_with(INFLIGHT_INDEX_KEY, INFLIGHT_INDEX_SENTINEL)
+        r.mget.assert_not_called()
+
+    def test_zero_and_none_counts_excluded(self):
+        from app.main import _collect_inflight_deploys
+        from app.services.placement import INFLIGHT_INDEX_SENTINEL
+
+        r = MagicMock()
+        r.smembers.return_value = {
+            INFLIGHT_INDEX_SENTINEL,
+            "aaaa1111-rest",
+            "ffff2222-rest",
+        }
+        r.mget.return_value = ["0", None]
+
+        assert _collect_inflight_deploys(r) == {}
+
+    def test_non_numeric_count_treated_as_zero(self):
+        from app.main import _collect_inflight_deploys
+
+        r = MagicMock()
+        r.smembers.return_value = {"aaaa1111-rest"}
+        r.mget.return_value = ["not-a-number"]
+
+        assert _collect_inflight_deploys(r) == {}
 
     def test_exception_returns_empty(self):
-        """Redis errors are swallowed, returns empty dict."""
         from app.main import _collect_inflight_deploys
 
         r = MagicMock()
-        r.scan_iter.side_effect = RuntimeError("connection lost")
+        r.smembers.side_effect = RuntimeError("connection lost")
 
-        result = _collect_inflight_deploys(r)
-        assert result == {}
+        assert _collect_inflight_deploys(r) == {}
 
-    def test_none_get_treated_as_zero(self):
-        """When r.get() returns None, it is treated as 0 and excluded."""
-        from app.main import _collect_inflight_deploys
 
-        r = MagicMock()
-        r.scan_iter.return_value = ["inflight:deploys:aaaa1111-rest"]
-        r.get.return_value = None
+# ---------------------------------------------------------------------------
+# 10b. _collect_scaling_info cache
+# ---------------------------------------------------------------------------
+class TestCollectScalingInfoCache:
+    def _fake_time(self, monkeypatch, values):
+        from types import SimpleNamespace
 
-        result = _collect_inflight_deploys(r)
-        assert result == {}
+        from app import main as main_mod
+
+        seq = list(values)
+        monkeypatch.setattr(
+            main_mod,
+            "time",
+            SimpleNamespace(monotonic=lambda: seq.pop(0) if len(seq) > 1 else seq[0]),
+        )
+
+    def test_caches_within_ttl(self, monkeypatch):
+        from app import main as main_mod
+
+        self._fake_time(monkeypatch, [100.0, 105.0])
+        calls = []
+
+        def fake_status():
+            calls.append(1)
+            return {"worker_replicas": 100}
+
+        monkeypatch.setattr(
+            "app.services.worker_scaling.worker_scaling_status", fake_status
+        )
+        main_mod._invalidate_scaling_cache()
+
+        assert main_mod._collect_scaling_info() == {"worker_replicas": 100}
+        assert main_mod._collect_scaling_info() == {"worker_replicas": 100}
+        assert len(calls) == 1
+
+    def test_refreshes_after_ttl(self, monkeypatch):
+        from app import main as main_mod
+
+        self._fake_time(monkeypatch, [100.0, 115.0, 116.0])
+        calls = []
+
+        def fake_status():
+            calls.append(1)
+            return {"worker_replicas": len(calls)}
+
+        monkeypatch.setattr(
+            "app.services.worker_scaling.worker_scaling_status", fake_status
+        )
+        main_mod._invalidate_scaling_cache()
+
+        assert main_mod._collect_scaling_info() == {"worker_replicas": 1}
+        assert main_mod._collect_scaling_info() == {"worker_replicas": 2}
+
+    def test_off_cluster_none_is_cached_briefly(self, monkeypatch):
+        from app import main as main_mod
+
+        self._fake_time(monkeypatch, [100.0, 101.0])
+
+        def boom():
+            raise RuntimeError("not in cluster")
+
+        monkeypatch.setattr("app.services.worker_scaling.worker_scaling_status", boom)
+        main_mod._invalidate_scaling_cache()
+
+        assert main_mod._collect_scaling_info() is None
+        assert main_mod._collect_scaling_info() is None
+        assert main_mod._scaling_cache["valid"] is True
+
+    def test_invalidate_forces_refresh(self, monkeypatch):
+        from app import main as main_mod
+
+        self._fake_time(monkeypatch, [100.0, 101.0, 102.0])
+        calls = []
+
+        def fake_status():
+            calls.append(1)
+            return {"worker_replicas": len(calls)}
+
+        monkeypatch.setattr(
+            "app.services.worker_scaling.worker_scaling_status", fake_status
+        )
+        main_mod._invalidate_scaling_cache()
+
+        main_mod._collect_scaling_info()
+        main_mod._invalidate_scaling_cache()
+        assert main_mod._collect_scaling_info() == {"worker_replicas": 2}
 
 
 # ---------------------------------------------------------------------------

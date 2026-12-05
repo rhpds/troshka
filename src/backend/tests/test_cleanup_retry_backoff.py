@@ -1,0 +1,151 @@
+"""Native cleanup retry backoff and publication-freshness bounds.
+
+A teardown that cannot progress used to re-enqueue every minute forever, which
+produced the project_lifecycle failed-job backlog. These tests pin the two
+behaviours that keep that bounded: per-scope exponential backoff with an attempt
+cap, and a publication margin that charges a slow fence recheck to the recheck
+rather than to the storage snapshot.
+"""
+
+import datetime
+from unittest.mock import patch
+
+import pytest
+
+
+class RedisMemory:
+    """Atomic Redis contract fake with an explicit simulated clock."""
+
+    def __init__(self):
+        self.values = {}
+        self.now = 0
+
+    def get(self, key):
+        value = self.values.get(key)
+        return value[0] if value and value[1] > self.now else None
+
+    def set(self, key, value, *, nx=False, ex, xx=False):
+        if nx and self.get(key) is not None:
+            return False
+        if xx and self.get(key) is None:
+            return False
+        self.values[key] = (value, self.now + ex)
+        return True
+
+
+def _dispatch(redis, pending):
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    with patch("app.core.redis.enqueue_job") as enqueue:
+        count = cleanup.dispatch_pending(redis, pending)
+    return count, enqueue.call_count
+
+
+def test_backoff_is_exponential_per_phase_family():
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    assert cleanup.backoff_seconds("fencing", 1) == 60
+    assert cleanup.backoff_seconds("fencing", 2) == 120
+    assert cleanup.backoff_seconds("fencing", 3) == 240
+    # Never more than an hour between attempts for a stuck teardown.
+    assert cleanup.backoff_seconds("fencing", 20) == 3600
+    # Settlement polls stay tight but still gain a bounded ceiling.
+    assert cleanup.backoff_seconds("namespace_absent", 1) == 10
+    assert cleanup.backoff_seconds("namespace_absent", 20) == 60
+
+
+def test_successive_attempts_back_off_instead_of_hammering():
+    redis = RedisMemory()
+    delays = []
+    for _ in range(4):
+        assert _dispatch(redis, [("cid", "fencing")])[0] == 1
+        delays.append(redis.values["native:namespace-cleanup:cid"][1] - redis.now)
+        # Advance past the poll window so the next dispatch is allowed.
+        redis.now += delays[-1]
+    assert delays == [60, 120, 240, 480]
+
+
+def test_phase_advance_resets_backoff():
+    redis = RedisMemory()
+    assert _dispatch(redis, [("cid", "fencing")])[0] == 1
+    redis.now += 60
+    assert _dispatch(redis, [("cid", "fencing")])[0] == 1
+    assert redis.values["native:namespace-cleanup:cid"][1] - redis.now == 120
+    # The teardown progressed to the next phase, so its backoff starts over.
+    redis.now += 120
+    assert _dispatch(redis, [("cid", "vm_delete_requested")])[0] == 1
+    assert redis.values["native:namespace-cleanup:cid"][1] - redis.now == 60
+
+
+def test_retries_stop_after_the_attempt_cap():
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    redis = RedisMemory()
+    for _ in range(cleanup.CLEANUP_MAX_ATTEMPTS):
+        assert _dispatch(redis, [("capped", "fencing")])[0] == 1
+        redis.now += cleanup.CLEANUP_MAX_BACKOFF_SECONDS
+    # Further dispatches are refused: no enqueue and no new poll window.
+    assert _dispatch(redis, [("capped", "fencing")]) == (0, 0)
+    assert redis.now >= redis.values["native:namespace-cleanup:capped"][1] - (
+        cleanup.CLEANUP_MAX_BACKOFF_SECONDS
+    )
+    assert cleanup._attempt_state(redis, "capped", "fencing") == (
+        cleanup.CLEANUP_MAX_ATTEMPTS + 1
+    )
+
+
+def test_running_job_does_not_inflate_the_attempt_count():
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    redis = RedisMemory()
+    redis.set("native:namespace-cleanup:cid:executing", "worker", ex=1200)
+    assert _dispatch(redis, [("cid", "fencing")]) == (0, 0)
+    assert redis.get(cleanup._retry_key("cid")) is None
+
+
+def test_skipped_dispatch_does_not_persist_an_attempt():
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    redis = RedisMemory()
+    # An outstanding poll window (another API replica won the SET NX) means this
+    # dispatch did no work, so it must not consume an attempt.
+    redis.set("native:namespace-cleanup:cid", "queued", ex=60)
+    assert _dispatch(redis, [("cid", "fencing")]) == (0, 0)
+    assert redis.get(cleanup._retry_key("cid")) is None
+
+
+def test_publish_freshness_charges_the_recheck_not_the_snapshot():
+    from app.services import native_cleanup_storage as storage
+    from app.services import native_origin_custody as custody
+
+    now = {"at": datetime.datetime(2026, 12, 4, 12, 0, tzinfo=datetime.UTC)}
+    started = now["at"]
+    now["at"] = started + datetime.timedelta(seconds=150)
+
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):  # noqa: ARG003 - fixed clock
+            return now["at"]
+
+    with patch.object(storage, "datetime", Clock):
+        margin = storage._publish_freshness(started)
+
+    # 150 s of fence recheck does not eat the snapshot's own 60 s margin.
+    assert margin == custody.PUBLISH_FRESHNESS_SECONDS + 150
+    assert custody.publication_freshness(margin) == margin
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        (None, 60),  # untouched default
+        (0, 60),  # cannot tighten below the default
+        (150, 150),  # widened for a slow fence recheck
+        (600, 600),
+        (99999, 600),  # hard ceiling: no caller may publish an old snapshot
+    ],
+)
+def test_publication_freshness_is_bounded(requested, expected):
+    from app.services import native_origin_custody as custody
+
+    assert custody.publication_freshness(requested) == expected

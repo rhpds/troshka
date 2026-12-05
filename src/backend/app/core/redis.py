@@ -37,6 +37,64 @@ _mem_lock = threading.Lock()
 # Queue names
 QUEUE_DEFAULT = "default"
 QUEUE_DEPLOY = "project_lifecycle"
+
+# Job retention. RQ's defaults are dangerous for a retried background job:
+# ``failure_ttl`` unset means DEFAULT_FAILURE_TTL (1 year) for the failed
+# registry *and* no expiry at all on ``rq:results:<id>`` (rq/results.py only
+# calls EXPIRE when a TTL is given), while successes keep their result for
+# DEFAULT_RESULT_TTL (500 s). A reconciler that retries every minute on a
+# broken project therefore leaves ~1 440 permanent keys per project per day.
+# Bound both so FailedJobRegistry.cleanup() can actually reap old entries.
+JOB_RESULT_TTL = 600
+JOB_FAILURE_TTL = 14 * 24 * 3600
+
+
+def _job_retention_ttls() -> tuple[int, int]:
+    """Resolve (result_ttl, failure_ttl) from config, defaulting to the caps.
+
+    Negative or non-numeric overrides would re-introduce "keep forever", so they
+    fall back to the defaults with a warning.
+    """
+    redis_cfg = getattr(config, "redis", None)
+    if redis_cfg is None and isinstance(config, dict):
+        redis_cfg = config.get("redis")
+    if not isinstance(redis_cfg, dict):
+        redis_cfg = {}
+
+    def _read(key: str, default: int) -> int:
+        raw = redis_cfg.get(key, default)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring non-numeric redis.%s=%r", key, raw)
+            return default
+        if value < 0:
+            logger.warning(
+                "Ignoring redis.%s=%s: unbounded job retention is not allowed",
+                key,
+                value,
+            )
+            return default
+        return value
+
+    return _read("job_result_ttl", JOB_RESULT_TTL), _read(
+        "job_failure_ttl", JOB_FAILURE_TTL
+    )
+
+
+def _bounded_ttl(value, default: int, name: str) -> int:
+    """Clamp a caller-supplied TTL so nothing is ever stored without expiry."""
+    try:
+        ttl = int(value)
+    except (TypeError, ValueError):
+        logger.warning("Ignoring non-numeric %s=%r", name, value)
+        return default
+    if ttl < 0:
+        logger.warning("Ignoring %s=%s: unbounded retention is not allowed", name, ttl)
+        return default
+    return ttl
+
+
 # Allow setup/cleanup plus the operator's two-hour deployment deadline and
 # backend error propagation before RQ interrupts the orchestration.
 DEPLOY_JOB_TIMEOUT = 10800
@@ -278,6 +336,18 @@ def enqueue_job(
 
             r = get_redis_raw()
             q = Queue(queue_name, connection=r, default_timeout=job_timeout)
+            # Bound failure/result retention unless the caller overrides it.
+            default_result_ttl, default_failure_ttl = _job_retention_ttls()
+            result_ttl = _bounded_ttl(
+                kwargs.pop("result_ttl", default_result_ttl),
+                default_result_ttl,
+                "result_ttl",
+            )
+            failure_ttl = _bounded_ttl(
+                kwargs.pop("failure_ttl", default_failure_ttl),
+                default_failure_ttl,
+                "failure_ttl",
+            )
             meta = {}
             if project_id:
                 meta["project_id"] = project_id
@@ -291,6 +361,8 @@ def enqueue_job(
                 job_timeout=job_timeout,
                 on_success=Callback(_on_job_success),
                 on_failure=Callback(_on_job_failure),
+                result_ttl=result_ttl,
+                failure_ttl=failure_ttl,
                 meta=meta,
                 **kwargs,
             )

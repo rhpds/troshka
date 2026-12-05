@@ -2,6 +2,7 @@
 
 import errno
 import json
+import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
@@ -25,11 +26,28 @@ from app.services.native_namespace_client import (
     NamespaceClient,
 )
 
+logger = logging.getLogger(__name__)
+
 # Reconcile poll while waiting on collector proof after the namespace is gone.
 SETTLEMENT_POLL_SECONDS = 10
 # Broader teardown phases (fencing, VM/CR drain, NS terminating).
 CLEANUP_POLL_SECONDS = 60
 CLEANUP_JOB_TIMEOUT = 1200
+
+# Retry backoff. A teardown that cannot progress (stale toolbox identity, an
+# unverifiable storage snapshot, a wedged operator finalizer) used to re-enqueue
+# every CLEANUP_POLL_SECONDS with no attempt counter, so one broken project
+# emitted ~1440 failed jobs a day and each one re-ran a 2-17 minute provider
+# scan. Back off per cleanup and stop after CLEANUP_MAX_ATTEMPTS so a permanently
+# broken scope costs ~1 attempt an hour and then leaves a single loud record for
+# an operator instead of an unbounded failure stream.
+CLEANUP_MAX_ATTEMPTS = 12
+CLEANUP_MAX_BACKOFF_SECONDS = 3600
+SETTLEMENT_MAX_BACKOFF_SECONDS = 60
+# Retry bookkeeping outlives a job, a restart and a rolling deploy.
+RETRY_STATE_TTL_SECONDS = 7 * 24 * 3600
+_SETTLEMENT_PHASES = frozenset({"namespace_absent", "orphan_reclaim", "settled"})
+_exhausted_logged: set[str] = set()
 
 
 def request_settlement_collection(work):
@@ -1162,11 +1180,73 @@ def _reconcile(cleanup_id):
                 client.close()
 
 
+def _retry_key(cleanup_id):
+    return "native:namespace-cleanup:" + str(cleanup_id) + ":retry"
+
+
+def _attempt_state(redis, cleanup_id, phase):
+    """Next attempt number for this cleanup, resetting when the phase advances.
+
+    A phase change means the previous attempt made progress, so its backoff does
+    not carry over. Never mutates Redis; ``_record_attempt`` persists the value
+    only once a dispatch is actually enqueued.
+    """
+    raw = redis.get(_retry_key(cleanup_id))
+    if raw is None:
+        return 1
+    text = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+    stored_phase, _, stored_attempt = text.partition("|")
+    if stored_phase != phase:
+        return 1
+    try:
+        return int(stored_attempt or 0) + 1
+    except ValueError:
+        return 1
+
+
+def _record_attempt(redis, cleanup_id, phase, attempt):
+    redis.set(
+        _retry_key(cleanup_id),
+        f"{phase}|{attempt}",
+        ex=RETRY_STATE_TTL_SECONDS,
+    )
+
+
+def backoff_seconds(phase, attempt):
+    """Exponential poll delay for one cleanup attempt, capped per phase family."""
+    base = (
+        SETTLEMENT_POLL_SECONDS if phase in _SETTLEMENT_PHASES else CLEANUP_POLL_SECONDS
+    )
+    ceiling = (
+        SETTLEMENT_MAX_BACKOFF_SECONDS
+        if phase in _SETTLEMENT_PHASES
+        else CLEANUP_MAX_BACKOFF_SECONDS
+    )
+    return min(base * (2 ** max(0, int(attempt) - 1)), ceiling)
+
+
+def _retries_exhausted(cleanup_id, phase, attempt):
+    """Log once per cleanup when backoff stops scheduling further attempts."""
+    if attempt != CLEANUP_MAX_ATTEMPTS + 1 or cleanup_id in _exhausted_logged:
+        return False
+    _exhausted_logged.add(cleanup_id)
+    logger.error(
+        "Native cleanup %s stopped retrying after %d attempts (phase %s); "
+        "an operator must resolve the blocking prerequisite",
+        str(cleanup_id)[:8],
+        CLEANUP_MAX_ATTEMPTS,
+        phase,
+    )
+    return True
+
+
 def dispatch_pending(redis, pending):
     """Resume retained cleanup after restart, including scopes without a domain.
 
     ``pending`` is an iterable of ``(cleanup_id, phase)``. Settlement phases poll
-    faster so a complete report is consumed soon after it lands.
+    faster so a complete report is consumed soon after it lands. Each scope backs
+    off exponentially and stops after ``CLEANUP_MAX_ATTEMPTS`` so a permanently
+    broken cleanup cannot emit an unbounded failure stream.
     """
     from app.core.redis import enqueue_job
 
@@ -1175,12 +1255,14 @@ def dispatch_pending(redis, pending):
         key = "native:namespace-cleanup:" + cleanup_id
         if redis.get(key + ":executing") is not None:
             continue
-        ttl = (
-            SETTLEMENT_POLL_SECONDS
-            if phase in {"namespace_absent", "orphan_reclaim", "settled"}
-            else CLEANUP_POLL_SECONDS
-        )
+        attempt = _attempt_state(redis, cleanup_id, phase)
+        if _retries_exhausted(cleanup_id, phase, attempt):
+            continue
+        if attempt > CLEANUP_MAX_ATTEMPTS:
+            continue
+        ttl = backoff_seconds(phase, attempt)
         if redis.set(key, "queued", nx=True, ex=ttl):
+            _record_attempt(redis, cleanup_id, phase, attempt)
             enqueue_job(reconcile, cleanup_id, job_timeout=CLEANUP_JOB_TIMEOUT)
             count += 1
     return count

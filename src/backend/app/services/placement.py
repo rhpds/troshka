@@ -124,14 +124,51 @@ def _host_mtu_ok(host, required_mtu):
     return host.uplink_mtu is not None and host.uplink_mtu >= required_mtu
 
 
+INFLIGHT_DEPLOY_PREFIX = "inflight:deploys:"
+# Index of host ids that currently have an inflight counter. The admin Job
+# Queue page reads this instead of SCANning the whole Redis keyspace. The
+# sentinel keeps the key alive when the last host is removed so readers can
+# tell "indexed and empty" apart from "never indexed" (no scan needed).
+INFLIGHT_INDEX_KEY = "inflight_tracker:deploys"
+INFLIGHT_INDEX_SENTINEL = "__indexed__"
+
+
+def inflight_counter_key(host_id: str) -> str:
+    """Redis key holding a host's in-flight deploy counter."""
+    return f"{INFLIGHT_DEPLOY_PREFIX}{host_id}"
+
+
 def _get_inflight_deploys(host_id: str) -> int:
     """Get count of queued/running deploys targeting a host (from Redis)."""
     try:
         from app.core.redis import get_counter
 
-        return get_counter(f"inflight:deploys:{host_id}")
+        return get_counter(inflight_counter_key(host_id))
     except Exception:
         return 0
+
+
+def _track_inflight_host(host_id: str):
+    """Add a host to the inflight index (never raises)."""
+    try:
+        from app.core.redis import get_redis
+
+        get_redis().sadd(INFLIGHT_INDEX_KEY, str(host_id))
+    except Exception:
+        pass
+
+
+def _untrack_inflight_host(host_id: str):
+    """Drop a host from the inflight index, keeping the index key alive."""
+    try:
+        from app.core.redis import get_redis
+
+        pipe = get_redis().pipeline()
+        pipe.srem(INFLIGHT_INDEX_KEY, str(host_id))
+        pipe.sadd(INFLIGHT_INDEX_KEY, INFLIGHT_INDEX_SENTINEL)
+        pipe.execute()
+    except Exception:
+        pass
 
 
 def record_deploy_start(host_id: str):
@@ -139,19 +176,23 @@ def record_deploy_start(host_id: str):
     try:
         from app.core.redis import increment_counter
 
-        increment_counter(f"inflight:deploys:{host_id}", ttl=7200)
+        increment_counter(inflight_counter_key(host_id), ttl=7200)
     except Exception:
-        pass
+        return
+    _track_inflight_host(host_id)
 
 
 def record_deploy_end(host_id: str):
     """Decrement in-flight deploy counter for a host. Call when deploy completes."""
     try:
-        from app.core.redis import decrement_counter
+        from app.core.redis import decrement_counter, get_counter
 
-        decrement_counter(f"inflight:deploys:{host_id}")
+        decrement_counter(inflight_counter_key(host_id))
+        remaining = get_counter(inflight_counter_key(host_id))
     except Exception:
-        pass
+        return
+    if remaining <= 0:
+        _untrack_inflight_host(host_id)
 
 
 def _check_eip_capacity(db: Session, host: Host, required_eips: int) -> bool:

@@ -860,6 +860,34 @@ def debug_threads(user: AdminUser):
     return {"count": len(threads), "threads": threads}
 
 
+_SCALING_CACHE_TTL = 10.0
+_scaling_cache: dict = {"at": 0.0, "value": None, "valid": False}
+
+
+def _invalidate_scaling_cache():
+    """Force the next queue-status call to re-read the scaling facts."""
+    _scaling_cache.update(at=0.0, value=None, valid=False)
+
+
+def _collect_scaling_info():
+    """Cached ``worker_scaling_status()``; ``None`` off-cluster/on error.
+
+    Each live read costs 4 Kubernetes Deployment GETs plus a Postgres
+    ``SHOW max_connections`` — far too much for a page that polls every 5s.
+    """
+    now = time.monotonic()
+    if _scaling_cache["valid"] and now - _scaling_cache["at"] < _SCALING_CACHE_TTL:
+        return _scaling_cache["value"]
+    try:
+        from app.services.worker_scaling import worker_scaling_status
+
+        value = worker_scaling_status()
+    except Exception:  # noqa: BLE001
+        value = None
+    _scaling_cache.update(at=now, value=value, valid=True)
+    return value
+
+
 def _collect_queue_info(r):
     """Collect depth/status info for each RQ queue."""
     from rq import Queue
@@ -918,18 +946,75 @@ def _collect_worker_info(r):
     return workers
 
 
-def _collect_inflight_deploys(r_str):
-    """Collect per-host in-flight deploy counts from Redis."""
+_INFLIGHT_SCAN_COUNT = 1000
+
+
+def _seed_inflight_index(r_str):
+    """Index inflight host ids once, from a bounded SCAN.
+
+    Only runs when the index key is absent (first request after deploying this
+    code, or after a Redis flush). Bounded COUNT keeps even that walk to ~N/1000
+    round-trips instead of one per 10 keys.
+    """
+    from app.services.placement import (
+        INFLIGHT_DEPLOY_PREFIX,
+        INFLIGHT_INDEX_KEY,
+        INFLIGHT_INDEX_SENTINEL,
+    )
+
+    prefix_len = len(INFLIGHT_DEPLOY_PREFIX)
+    host_ids = [
+        str(key)[prefix_len:]
+        for key in r_str.scan_iter(
+            f"{INFLIGHT_DEPLOY_PREFIX}*", count=_INFLIGHT_SCAN_COUNT
+        )
+    ]
+    r_str.sadd(INFLIGHT_INDEX_KEY, *(host_ids or [INFLIGHT_INDEX_SENTINEL]))
+    return host_ids
+
+
+def _inflight_host_ids(r_str):
+    """Host ids currently tracked as in-flight (no keyspace walk in steady state)."""
+    from app.services.placement import INFLIGHT_INDEX_KEY, INFLIGHT_INDEX_SENTINEL
+
+    members = list(r_str.smembers(INFLIGHT_INDEX_KEY) or [])
+    host_ids = sorted(m for m in members if m != INFLIGHT_INDEX_SENTINEL)
+    if members:
+        return host_ids
+    return _seed_inflight_index(r_str)
+
+
+def _inflight_counts(r_str, host_ids):
+    """Map truncated host id -> positive inflight count via a single MGET."""
+    from app.services.placement import inflight_counter_key
+
+    keys = [inflight_counter_key(h) for h in host_ids]
     inflight = {}
-    try:
-        for key in r_str.scan_iter("inflight:deploys:*"):
-            host_id = str(key).replace("inflight:deploys:", "")
-            count = int(r_str.get(key) or 0)
-            if count > 0:
-                inflight[host_id[:8]] = count
-    except Exception:
-        pass
+    for host_id, raw in zip(host_ids, r_str.mget(keys) or [], strict=False):
+        try:
+            count = int(raw or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count > 0:
+            inflight[str(host_id)[:8]] = count
     return inflight
+
+
+def _collect_inflight_deploys(r_str):
+    """Collect per-host in-flight deploy counts from Redis.
+
+    Reads an explicitly maintained index of host ids, so the cost is 2 Redis
+    round-trips (SMEMBERS + MGET) regardless of total keyspace size. The old
+    implementation walked the whole keyspace with ``scan_iter`` (default
+    COUNT=10) — ~6.5k sequential round-trips against prod's 66k keys.
+    """
+    try:
+        host_ids = _inflight_host_ids(r_str)
+        if not host_ids:
+            return {}
+        return _inflight_counts(r_str, host_ids)
+    except Exception:
+        return {}
 
 
 _DELETE_FUNC_TOKENS = ("cleanup", "delete", "destroy", "undeploy", "retire")
@@ -1011,17 +1096,11 @@ def queue_status(user: AdminUser):
     r = get_redis_raw()
     workers = _collect_worker_info(r)
 
-    # DB-capacity-aware scaling info (Kubernetes only). Best-effort: on a
-    # non-k8s / single-process deploy this is simply absent and the UI hides the
-    # scaling controls.
-    scaling = None
-    try:
-        from app.services.worker_scaling import worker_scaling_status
-
-        scaling = worker_scaling_status()
-    except Exception:  # noqa: BLE001
-        # Not in-cluster, or deployment not found.
-        scaling = None
+    # DB-capacity-aware scaling info (Kubernetes only, short-TTL cached so the
+    # 5s admin poll does not hit 4 Deployment GETs + SHOW max_connections each
+    # time). Best-effort: on a non-k8s / single-process deploy this is simply
+    # absent and the UI hides the scaling controls.
+    scaling = _collect_scaling_info()
 
     return {
         "redis": True,
@@ -1055,7 +1134,7 @@ def scale_workers_endpoint(user: AdminUser, body: dict):
     if delta == 0:
         raise HTTPException(status_code=400, detail="delta must be non-zero")
     try:
-        return scale_workers(delta)
+        result = scale_workers(delta)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
@@ -1063,6 +1142,8 @@ def scale_workers_endpoint(user: AdminUser, body: dict):
             status_code=409,
             detail=f"Worker scaling unavailable (Kubernetes only): {e}",
         )
+    _invalidate_scaling_cache()
+    return result
 
 
 @app.post(
@@ -1085,7 +1166,7 @@ def set_db_pool_endpoint(user: AdminUser, body: dict):
     if pool_size < 1 or max_overflow < 0:
         raise HTTPException(status_code=400, detail="pool_size>=1, max_overflow>=0")
     try:
-        return set_db_pool(pool_size, max_overflow)
+        result = set_db_pool(pool_size, max_overflow)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -1094,6 +1175,8 @@ def set_db_pool_endpoint(user: AdminUser, body: dict):
         raise HTTPException(
             status_code=409, detail=f"DB pool change unavailable (Kubernetes only): {e}"
         )
+    _invalidate_scaling_cache()
+    return result
 
 
 def _failed_job_entry(job, jid: str) -> dict:

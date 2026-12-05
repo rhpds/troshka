@@ -558,3 +558,21 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 - OpenShift labs: added agent-based installation templates, version selection, health monitoring, pattern capture preparation, clock backdating, registry mirrors, and SNO re-certification integration.
 - Lab delivery: added container and pod canvas nodes, AgnosticD integration, Showroom access, auto-stop/delete timers, multi-VM console views, and the Getting Started guide.
 - App deployment: introduced backend/frontend container definitions, OpenShift manifests, deployment playbooks, SSO-related overlays, and runtime API proxying for standalone frontend builds.
+- The admin Job Queue page no longer stalls on a large failed-job backlog. The
+  queue-status response used to walk the whole Redis keyspace on every 5-second
+  poll (thousands of `SCAN` round-trips against a 66k-key database, for zero
+  matching keys); the in-flight-deploy panel now reads a maintained host index
+  with two round-trips, and the DB-capacity scaling read is cached briefly. Job
+  retention is bounded as well: enqueued jobs now always carry an explicit
+  result and failure TTL, so failed entries finally age out of the registry and
+  result streams stop accumulating without an expiry. `scripts/prune_failed_jobs.py`
+  adds a dry-run-first purge for an existing backlog, keeping one newest failure
+  per cleanup by default.
+- A native cleanup that cannot make progress no longer re-enqueues every minute
+  forever. Teardown retries now back off exponentially per cleanup (60 s doubling
+  to a one-hour cap, resetting whenever the teardown advances a phase) and stop
+  after a bounded number of attempts with a single error record instead of an
+  endless failed-job stream. Storage-custody publication also no longer fails
+  deterministically on a slow cluster: the mandatory post-snapshot fence recheck
+  is charged to its own budget instead of the storage snapshot's freshness
+  margin, with a hard ceiling so an old snapshot can never be published.

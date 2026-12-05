@@ -923,8 +923,41 @@ def _complete_ledger(db, receipt, domain_id):
     )
 
 
-def apply(db, verified):
-    """Atomically enroll and retain before acknowledgement. Caller commits."""
+# A storage snapshot authorizes destruction, so it must be recent at publication.
+# The margin covers the time between taking the snapshot and publishing it.
+PUBLISH_FRESHNESS_SECONDS = 60
+# Ceiling for the margin above: a caller may extend the margin by the time its own
+# post-snapshot fence recheck took, but never past this bound.
+PUBLISH_FRESHNESS_CEILING_SECONDS = 600
+
+
+def publication_freshness(max_age_seconds=None):
+    """Bounded publication margin for a verified storage snapshot.
+
+    ``None`` means the plain default. Callers that must run a mandatory fence
+    recheck after taking the snapshot pass their own allowance, which is still
+    clamped to ``PUBLISH_FRESHNESS_CEILING_SECONDS`` so no caller can publish an
+    arbitrarily old snapshot.
+    """
+    if max_age_seconds is None:
+        return PUBLISH_FRESHNESS_SECONDS
+    # Clamp into [default, ceiling]: a caller may widen the margin for its own
+    # recheck but can neither tighten below the default nor exceed the ceiling.
+    return min(
+        max(float(max_age_seconds), float(PUBLISH_FRESHNESS_SECONDS)),
+        float(PUBLISH_FRESHNESS_CEILING_SECONDS),
+    )
+
+
+def apply(db, verified, *, max_age_seconds=None):
+    """Atomically enroll and retain before acknowledgement. Caller commits.
+
+    ``max_age_seconds`` bounds how old ``verified.verified_at`` may be at
+    publication. It defaults to ``PUBLISH_FRESHNESS_SECONDS``. A caller whose
+    mandatory post-snapshot fence recheck legitimately takes minutes may pass a
+    larger value, but never one above ``PUBLISH_FRESHNESS_CEILING_SECONDS``.
+    """
+    freshness = publication_freshness(max_age_seconds)
     from app.services.kubevirt_storage_reports import retain_verified_bindings
     from app.services.native_custody_reconciliation import (
         _invalidate_retirement_observations,
@@ -950,7 +983,7 @@ def apply(db, verified):
     require(
         0
         <= (datetime.now(UTC) - enrollment.utc(value.verified_at)).total_seconds()
-        <= 60,
+        <= freshness,
         "Origin verification must be fresh",
     )
     prior_observations = _retirement_observation_state(db, domain.id)
