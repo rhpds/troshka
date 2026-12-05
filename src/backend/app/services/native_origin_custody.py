@@ -777,11 +777,28 @@ def _publication_locks(db, prepared):
         validate_state(db, prepared)
     else:
         _active_identity(db, prepared.intent, publishing=True, mode=prepared.mode)
-    require(
-        all(enrollment._database_identity(db, p.project_id) == p for p in identities),
-        "Origin prepared project identity changed",
-    )
+    _require_live_identities(db, identities, prepared.intent.project_id)
     return domain
+
+
+def _require_live_identities(db, identities, subject_id):
+    """Pin roots must still match, except roots whose project row is retired.
+
+    A deleted project leaves its root in the enrollment pins. Re-verifying that
+    root can only fail, and one stale root must not block cleanups for an
+    unrelated project on the same cluster. The project this request acts on must
+    still exist and match exactly.
+    """
+    from app.services import kubevirt_storage_enrollment as enrollment
+
+    retired = False
+    for identity in identities:
+        current = enrollment.identity_if_live(db, identity.project_id)
+        if current is None:
+            retired = retired or str(identity.project_id) == str(subject_id)
+            continue
+        require(current == identity, "Origin prepared project identity changed")
+    require(not retired, "Origin prepared project identity changed")
 
 
 def _publication_request(db, prepared, domain):

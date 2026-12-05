@@ -81,6 +81,22 @@ def root_key(root):
     )
 
 
+def identity_if_live(db, project_id):
+    """Database identity, or ``None`` when the project row no longer exists.
+
+    Enrollment pins retain a root for every enrolled project, and a project that
+    is deleted later leaves its root behind. That root can never be re-verified
+    against a live row, so callers must be able to tell "retired" apart from
+    "identity changed" instead of failing the whole verification.
+    """
+    try:
+        return _database_identity(db, project_id)
+    except ValueError as error:
+        if str(error).startswith("project has no assigned native provider"):
+            return None
+        raise
+
+
 def _database_identity(db, project_id):
     row = (
         db.query(

@@ -287,3 +287,83 @@ class TestProjectIdentityDiagnostic:
         message = str(excinfo.value)
         assert "count=2" in message
         assert "a@aaaaaaaa" in message and "b@bbbbbbbb" in message
+
+
+class TestRetiredPinRoots:
+    """A deleted project leaves its root in the enrollment pins; that must not
+    block cleanups for other projects on the same cluster."""
+
+    @staticmethod
+    def _identity(pid):
+        return type(
+            "I",
+            (),
+            {
+                "project_id": pid,
+                "host_id": "h",
+                "provider_id": "p",
+                "owner_id": "o",
+                "organization_id": None,
+                "updated_at": None,
+            },
+        )()
+
+    def test_retired_unrelated_root_is_tolerated(self):
+        from unittest.mock import patch
+
+        from app.services import native_origin_custody as custody
+
+        subject = self._identity("live-1")
+        retired = self._identity("gone-1")
+        live = subject
+
+        def identity_if_live(db, pid):
+            return None if pid == "gone-1" else live
+
+        with patch(
+            "app.services.kubevirt_storage_enrollment.identity_if_live",
+            identity_if_live,
+        ):
+            custody._require_live_identities(None, [subject, retired], "live-1")
+
+    def test_retired_subject_root_fails(self):
+        from unittest.mock import patch
+
+        import pytest as _pytest
+
+        from app.services import native_origin_custody as custody
+
+        subject = self._identity("gone-1")
+        with patch(
+            "app.services.kubevirt_storage_enrollment.identity_if_live",
+            lambda db, pid: None,
+        ):
+            with _pytest.raises(ValueError):
+                custody._require_live_identities(None, [subject], "gone-1")
+
+    def test_changed_live_identity_still_fails(self):
+        from unittest.mock import patch
+
+        import pytest as _pytest
+
+        from app.services import native_origin_custody as custody
+
+        stored = self._identity("live-1")
+        changed = type(
+            "I",
+            (),
+            {
+                "project_id": "live-1",
+                "host_id": "DIFFERENT",
+                "provider_id": "p",
+                "owner_id": "o",
+                "organization_id": None,
+                "updated_at": None,
+            },
+        )()
+        with patch(
+            "app.services.kubevirt_storage_enrollment.identity_if_live",
+            lambda db, pid: changed,
+        ):
+            with _pytest.raises(ValueError):
+                custody._require_live_identities(None, [stored], "live-1")

@@ -588,4 +588,8 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   attention. The project-identity check now distinguishes an absent
   TroshkaProject from duplicate ones and reports the namespace, count and UIDs,
   instead of one "ambiguous" message that sent investigations after duplicates
-  that did not exist.
+  that did not exist. Deleting a project no longer blocks cleanups for the
+  others: enrollment pins keep a root for every enrolled project, and a deleted
+  project's leftover root is now treated as retired instead of failing identity
+  verification for every teardown on that cluster. The project a cleanup acts on
+  must still exist and match exactly.
