@@ -33,7 +33,27 @@ logger = logging.getLogger(__name__)
 SETTLEMENT_POLL_SECONDS = 10
 # Broader teardown phases (fencing, VM/CR drain, NS terminating).
 CLEANUP_POLL_SECONDS = 60
-CLEANUP_JOB_TIMEOUT = 1200
+
+
+def _verification_budget_seconds():
+    """Budget the storage verification inside one tick is allowed."""
+    from app.core.config import config
+
+    try:
+        return int(
+            getattr(config, "native_origin", {}).get(
+                "verification_timeout_seconds", 900
+            )
+        )
+    except Exception:  # noqa: BLE001 - fall back to the documented default
+        return 900
+
+
+# A reconcile tick performs the storage verification inline, so the job timeout
+# must exceed that verification plus the fence recheck and publication. Sizing it
+# independently of the scan is how a tick came to be killed at 1200s while doing
+# 15-20 minutes of work.
+CLEANUP_JOB_TIMEOUT = max(1800, _verification_budget_seconds() + 900)
 
 # Retry backoff. A teardown that cannot progress (stale toolbox identity, an
 # unverifiable storage snapshot, a wedged operator finalizer) used to re-enqueue

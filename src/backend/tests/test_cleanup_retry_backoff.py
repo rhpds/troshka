@@ -584,3 +584,22 @@ class TestConvergeInsteadOfDeadlock:
         with patch.object(enrollment, "_project_in_teardown", return_value=True):
             with pytest.raises(ValueError, match="count=2"):
                 enrollment._verify_project(self._kube(dupes), self._root())
+
+
+class TestCleanupJobTimeout:
+    """The tick does the scan inline, so its timeout must exceed the scan."""
+
+    def test_timeout_exceeds_the_verification_budget(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        assert cleanup.CLEANUP_JOB_TIMEOUT > cleanup._verification_budget_seconds()
+        assert cleanup.CLEANUP_JOB_TIMEOUT >= 1800
+
+    def test_budget_falls_back_when_config_is_odd(self):
+        from app.services import native_project_namespace_cleanup as cleanup
+
+        with patch(
+            "app.core.config.config",
+            type("C", (), {"native_origin": {"verification_timeout_seconds": "x"}})(),
+        ):
+            assert cleanup._verification_budget_seconds() == 900
