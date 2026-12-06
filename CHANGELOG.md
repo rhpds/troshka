@@ -61,6 +61,12 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   created or recreated after this release are affected. Scope is troshkad-managed
   hosts (AWS, ocpvirt, and other troshkad providers); the kubevirt-native
   operator path is unaffected.
+- Per-project storage collection no longer expands every other project's
+  retired snapshot images into its image walk, so a small teardown is not
+  billed for the whole domain's storage history. Cross-project unresolved
+  producers are still observed during a cleanup, because dropping them would
+  let one project's teardown delete an image another project's snapshot
+  still depends on.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

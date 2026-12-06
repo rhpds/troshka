@@ -376,3 +376,101 @@ def test_final_metadata_checks_cover_ids_parents_snapshots_and_unavailable_reads
         assert result.projects[1].allocated_bytes == 0, drift
         assert reader.usage_calls == 3
         assert all(i.collected_at == NOW for i in result.images)
+
+
+def _custody_fact(project_id, image_key, producer_id="p"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        publication=SimpleNamespace(root=SimpleNamespace(project_id=project_id)),
+        snapshots=[
+            SimpleNamespace(
+                image=image_key,
+                producer_id=producer_id,
+                source=SimpleNamespace(
+                    root=SimpleNamespace(project_id=project_id)
+                ),
+            )
+        ],
+        snapshot_retirements=[SimpleNamespace(producer_id=producer_id)],
+    )
+
+
+def test_facts_for_scope_keeps_only_the_requested_project():
+    from app.services.kubevirt_storage_collector import _facts_for_scope
+
+    mine = _custody_fact("project-a", key("a"))
+    other = _custody_fact("project-b", key("b"))
+
+    assert _facts_for_scope([mine, other], "project-a") == [mine]
+    assert _facts_for_scope([mine, other], None) == [mine, other]
+
+
+def test_facts_for_scope_matches_snapshot_source_owner():
+    from types import SimpleNamespace
+
+    from app.services.kubevirt_storage_collector import _facts_for_scope
+
+    foreign_publication = SimpleNamespace(
+        publication=SimpleNamespace(root=SimpleNamespace(project_id="other")),
+        snapshots=[
+            SimpleNamespace(
+                image=key("c"),
+                producer_id="p",
+                source=SimpleNamespace(root=SimpleNamespace(project_id="project-a")),
+            )
+        ],
+        snapshot_retirements=[],
+    )
+
+    assert _facts_for_scope([foreign_publication], "project-a") == [
+        foreign_publication
+    ]
+
+
+def test_collect_images_does_not_walk_another_project_retired_images(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from app.services import kubevirt_storage_collector as collector
+
+    mine = _custody_fact(UUID(int=1), key("a-mine"))
+    theirs = _custody_fact(UUID(int=2), key("b-theirs"))
+    seen = []
+
+    def queued(reader, image_key, *args, **kwargs):
+        seen.append(image_key)
+        return SimpleNamespace(
+            key=image_key,
+            parent=None,
+            children=[],
+            current_dependencies=None,
+        )
+
+    monkeypatch.setattr(collector, "_queued_image", queued)
+    inventory = SimpleNamespace(
+        project_scope=UUID(int=1),
+        volume_bindings=[],
+        retained_bindings=[],
+        cache_bindings=[],
+        retiring_roots=[],
+    )
+    limits = SimpleNamespace(max_objects=100, max_parent_depth=4)
+    errors = []
+
+    collector._collect_images(
+        inventory,
+        object(),
+        [],
+        None,
+        True,
+        limits,
+        lambda: NOW,
+        errors,
+        time.monotonic() + 30,
+        snapshot_facts=[mine, theirs],
+    )
+
+    assert seen == [key("a-mine")]
+    assert not errors

@@ -328,6 +328,40 @@ def _trash_ids(reader, key, errors):
         return set()
 
 
+def _facts_for_scope(snapshot_facts, project_scope):
+    """Retained custody facts describing one project, never the whole domain.
+
+    A per-project collection must not expand sibling projects' retired images
+    into its working set: that turns a small teardown into a domain-wide
+    catalog. Full-domain scans (``project_scope is None``) still use every fact.
+    """
+    if project_scope is None:
+        return list(snapshot_facts)
+    scope = str(project_scope)
+
+    def root_project(value):
+        return str(getattr(getattr(value, "root", None), "project_id", ""))
+
+    selected = []
+    for facts in snapshot_facts:
+        publication = getattr(facts, "publication", None)
+        if root_project(publication) == scope:
+            selected.append(facts)
+            continue
+        # A fact may be owned by another root yet reference this project's
+        # binding as the source of a resolved snapshot or an unfinished
+        # producer; both are required to seal this project's teardown.
+        if any(
+            root_project(getattr(proof, "source", None)) == scope
+            for proof in (getattr(facts, "snapshots", None) or ())
+        ) or any(
+            root_project(getattr(producer, "source_binding", None)) == scope
+            for producer in (getattr(facts, "producers", None) or ())
+        ):
+            selected.append(facts)
+    return selected
+
+
 def _cleanup_snapshot_sources(snapshot_facts, project_cleanup_scopes):
     from app.services.native_clone_graph import binding_identity
     from app.services.native_snapshot_graph import unresolved_producers
@@ -363,6 +397,7 @@ def _collect_images(
     project_cleanup_scopes=(),
 ):
     images, seen, expanded = {}, set(), set()
+    scoped_facts = _facts_for_scope(snapshot_facts, inventory.project_scope)
     queue = [
         (b.image_key, 0)
         for b in inventory.volume_bindings
@@ -380,15 +415,12 @@ def _collect_images(
     )
     from app.services.native_snapshot_graph import retired_images
 
-    retiring_keys.update(retired_images(snapshot_facts))
+    retiring_keys.update(retired_images(scoped_facts))
     # Project teardown needs physical absence proof. Unrelated platform cache
     # uncertainty stays nullable; measured tenant quotas do not require its retirement.
     queue.extend((key, 0) for key in retiring_keys)
     queue.extend(
-        (p.image, 0)
-        for facts in snapshot_facts
-        for p in facts.snapshots
-        if inventory.project_scope in (None, p.source.root.project_id)
+        (p.image, 0) for facts in scoped_facts for p in facts.snapshots
     )
     # Terminal accounting needs current ancestry for unresolved source heads.
     cleanup_sources = _cleanup_snapshot_sources(snapshot_facts, project_cleanup_scopes)
