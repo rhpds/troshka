@@ -748,7 +748,12 @@ def _receipt(row):
 
 
 def _publication_locks(db, prepared):
+    from app.services.db_locks import bound_lock_wait
     from app.services.quota_locks import lock_rows
+
+    # The reporting target row is global to every origin publication. Wait for
+    # it at most the teardown bound; a lock timeout retries as transient.
+    bound_lock_wait(db)
 
     target = (
         db.query(NativeReportingTarget)

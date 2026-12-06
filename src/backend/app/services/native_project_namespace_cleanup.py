@@ -948,11 +948,15 @@ def _delete_namespace(db, api, work):
     return work
 
 
-def _waiting(work, reason):
+def _waiting(db, work, reason):
     """Record where one tick stopped, so a stuck teardown is observable.
 
     Every branch below is a legitimate "not yet"; without this the only signal an
     operator has is a phase that never changes.
+
+    Commit before returning: an open transaction here keeps the cleanup row
+    locked for the whole backoff window and serializes every other project's
+    tick behind this one.
     """
     logger.info(
         "cleanup %s phase=%s waiting: %s",
@@ -960,6 +964,11 @@ def _waiting(work, reason):
         work.phase,
         reason,
     )
+    try:
+        db.commit()
+    except Exception:  # noqa: BLE001 - bookkeeping must not fail a good tick
+        logger.warning("cleanup %s could not close its transaction", str(work.id)[:8])
+        db.rollback()
     return work
 
 
@@ -978,7 +987,7 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
         "settled",
         "finalized",
     }:
-        return _waiting(work, "terminal phase")
+        return _waiting(db, work, "terminal phase")
     # Local authority validation can outlast a remote observation budget. Start
     # the bounded provider phase only after its database transaction has ended.
     api = api.new_observation()
@@ -1006,13 +1015,13 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
             last_error="Namespace absent; releasing project and reclaiming known orphans",
         )
         db.commit()
-        return _waiting(work, "namespace absent; recorded absence")
+        return _waiting(db, work, "namespace absent; recorded absence")
     if namespace["metadata"].get("deletionTimestamp"):
         origin.require(
             work.phase == "namespace_delete_requested",
             "Unexpected namespace termination",
         )
-        return _waiting(work, "namespace already terminating")
+        return _waiting(db, work, "namespace already terminating")
     if work.marker is None or ANNOTATION not in namespace["metadata"].get(
         "annotations", {}
     ):
@@ -1057,18 +1066,18 @@ def advance(db, api, cleanup_id, *, operator_namespace="troshka-operator"):
             namespace["metadata"]["resourceVersion"],
             annotations,
         )
-        return _waiting(work, "awaiting operator ACK")
+        return _waiting(db, work, "awaiting operator ACK")
     work = _ensure_teardown_coverage(db, api, work)
     # Custody recovery changes the authority covered by the marker. Publish its
     # successor and obtain a new ACK on later ticks before any destructive phase.
     if _marker(work, pins, identity) != work.marker:
-        return _waiting(work, "teardown coverage changed marker")
+        return _waiting(db, work, "teardown coverage changed marker")
     work, empty = _remove_vms(db, api, work)
     if not empty:
-        return _waiting(work, "VMs not yet absent")
+        return _waiting(db, work, "VMs not yet absent")
     work, empty = _remove_own_crs(db, api, work)
     if not empty:
-        return _waiting(work, "own CRs not yet absent")
+        return _waiting(db, work, "own CRs not yet absent")
     return _delete_namespace(db, api, work)
 
 

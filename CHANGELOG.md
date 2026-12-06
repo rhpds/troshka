@@ -93,6 +93,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   dropped when the live namespace is re-observed, symmetric with the
   existing stale `pending_pvc` handling. A debt for a claim that is still
   present continues to block.
+- Every "waiting" tick now commits before it returns, and the global
+  custody publication lock is bounded like the cleanup row. An open
+  transaction at a tick boundary used to pin the cleanup row (and the
+  reporting-target row) for the whole backoff window, serializing all
+  projects behind one tick.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
