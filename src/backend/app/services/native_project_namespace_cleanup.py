@@ -623,6 +623,20 @@ def _retain_inventory(db, api, work):
     # Skip once evidence exists: re-running after live-map soft-seal (empty
     # bindings) would re-add unresolved_pvc debts and block require_coverage.
     if _inventory_evidence(db, work):
+        # Inventory evidence is immutable, but support obligations are derived
+        # from the ops ledger and do change without a new inventory (an exec
+        # closes, a target disappears). Refresh them every tick, or a settled
+        # exec debt would block teardown forever on stale evidence.
+        liabilities = _support_liabilities(db, work)
+        if liabilities != work.liabilities:
+            _, current = _locked(db, work.id, work)
+            work = _save(
+                db,
+                current,
+                liabilities=liabilities,
+                liability_digest=digest(liabilities.model_dump(mode="json")),
+            )
+            db.commit()
         return work
     rows = _required_inventory(api, work.authority.namespace)
     _, current = _locked(db, work.id, work)

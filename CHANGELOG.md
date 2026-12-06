@@ -98,6 +98,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   transaction at a tick boundary used to pin the cleanup row (and the
   reporting-target row) for the whole backoff window, serializing all
   projects behind one tick.
+- Support obligations are re-derived from the ops ledger on every tick,
+  even when the immutable inventory evidence already exists, so a closed
+  exec or a vanished support target cannot leave a stale blocking debt.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
