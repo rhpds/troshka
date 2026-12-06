@@ -67,6 +67,12 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   producers are still observed during a cleanup, because dropping them would
   let one project's teardown delete an image another project's snapshot
   still depends on.
+- Native teardown no longer turns a busy row lock into a 9-17 minute tick.
+  Each step waits at most five seconds for the cleanup row, releases it
+  before provider I/O, and reports a lock timeout as transient contention
+  so it retries in a minute without consuming backoff. Previously a session
+  that held the row across cluster calls stalled every other tick for that
+  project, and the stalled tick then failed on its storage gate.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

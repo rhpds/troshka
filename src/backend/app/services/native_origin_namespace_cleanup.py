@@ -639,7 +639,9 @@ def _eligible(db, intent, project):
 def _locked(db, cleanup_id):
     from app.models.project import Project
     from app.services import quota_cleanup
+    from app.services.db_locks import bound_lock_wait
 
+    bound_lock_wait(db)
     work = _load(db.get(NativeOriginNamespaceCleanup, cleanup_id))
     quota_cleanup.fence(db, str(work.project_id))
     intent, pointer = origin._locked(db, str(work.intent_id), allow_cancelled=True)

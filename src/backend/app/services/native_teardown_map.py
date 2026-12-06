@@ -229,6 +229,10 @@ def seal(db, api, work):
     cleanup._evidence(db, work, "teardown-map", payload)
     if hasattr(db, "flush"):
         db.flush()
+    # Release the cleanup row before the caller's next provider call: holding
+    # it across VM/CR I/O serializes every other tick on the same row.
+    if hasattr(db, "commit"):
+        db.commit()
     return work
 
 

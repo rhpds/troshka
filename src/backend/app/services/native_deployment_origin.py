@@ -186,6 +186,9 @@ def prepare(db, project, provider, descriptor):
 
 
 def _locked(db, intent_id, *, allow_cancelled=False):
+    from app.services.db_locks import bound_lock_wait
+
+    bound_lock_wait(db)
     row = db.get(NativeDeploymentOriginIntent, intent_id)
     require(row is not None, "Native origin intent missing")
     intent = _validated(row, OriginIntent)

@@ -121,6 +121,40 @@ def test_seal_empty_namespace_clears_soft_coverage(monkeypatch):
     assert sealed.liabilities.private_images == []
 
 
+def test_seal_commits_before_the_next_provider_call(monkeypatch):
+    work = _work(StorageLiabilities(unresolved=["storage_coverage_unavailable"]))
+
+    class API:
+        def rows(self, kind, namespace):
+            return []
+
+    class DB:
+        def __init__(self):
+            self.commits = 0
+            self.flushes = 0
+
+        def flush(self):
+            self.flushes += 1
+
+        def commit(self):
+            self.commits += 1
+
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+    db = DB()
+
+    teardown.seal(db, API(), work)
+
+    assert db.flushes == 1
+    assert db.commits == 1
+
+
 def test_shared_images_never_become_private(monkeypatch):
     shared = ImageKey(ceph_fsid="fsid", pool_id=1, rbd_namespace="", image_id="gold")
     work = _work(

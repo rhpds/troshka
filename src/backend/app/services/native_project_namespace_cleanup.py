@@ -19,6 +19,11 @@ from app.schemas.quota import AccountingUnavailable
 from app.services import native_cleanup_authority as authority
 from app.services import native_deployment_origin as origin
 from app.services import quota_operations
+from app.services.db_locks import (
+    LOCK_TIMEOUT_REASON,
+    bound_lock_wait,
+    is_lock_timeout,
+)
 from app.services.kubevirt_storage_enrollment import digest
 from app.services.native_namespace_client import (
     ACK,
@@ -81,6 +86,7 @@ TRANSIENT_CONTENTION_TOKENS = (
     "Origin prepared project identity changed",
     "Cleanup storage scope predecessor changed",
     "Origin request not independently prepared",
+    "lock timeout",
 )
 TRANSIENT_RETRY_SECONDS = 60
 TRANSIENT_FLAG_TTL_SECONDS = 600
@@ -187,6 +193,9 @@ def _evidence(db, work, phase, payload):
 
 
 def _locked(db, cleanup_id, previous=None):
+    # A row lock held across another session's provider I/O used to stall this
+    # tick for 9-17 minutes. Bound the wait; the caller retries as transient.
+    bound_lock_wait(db)
     work = load(
         db.query(State)
         .filter_by(id=str(cleanup_id))
@@ -1279,28 +1288,21 @@ def _reconcile(cleanup_id):
             _reset_backoff(cleanup_id)
         except Exception as error:
             db.rollback()
-            _, work = _locked(db, cleanup_id)
+            reason = _failure_reason(error)
+            if is_transient_contention(reason) or is_lock_timeout(error):
+                _mark_transient(cleanup_id)
+            try:
+                _, work = _locked(db, cleanup_id)
+            except Exception:
+                # Still contested: retry-transient is the only safe action, and
+                # a second timeout must not hide the original failure.
+                raise error
             if work.phase == "finalized":
                 # A collector may have recorded immutable retirement evidence
                 # while this worker was waiting on provider I/O.
                 return
-            reason = _failure_reason(error)
             _save(db, work, last_error=reason)
             db.commit()
-            if is_transient_contention(reason):
-                # Retry soon and do not consume backoff for a read race.
-                try:
-                    from app.core.redis import get_redis_raw
-
-                    get_redis_raw().set(
-                        _transient_key(cleanup_id),
-                        "1",
-                        ex=TRANSIENT_FLAG_TTL_SECONDS,
-                    )
-                except Exception:  # noqa: BLE001 - never mask the original failure
-                    logger.warning(
-                        "cleanup %s could not mark transient", str(cleanup_id)[:8]
-                    )
             if work.phase in {"namespace_absent", "orphan_reclaim"}:
                 # Keep polling orphan reclaim; optional collector audit may still help.
                 request_settlement_collection(work)
@@ -1323,6 +1325,8 @@ def _failure_reason(error):
     this string is persisted and rendered in the admin UI.
     """
 
+    if is_lock_timeout(error):
+        return LOCK_TIMEOUT_REASON
     if isinstance(error, (AccountingUnavailable, ValueError)):
         text = str(error).strip()
         if text:
@@ -1338,6 +1342,20 @@ def is_transient_contention(reason):
 
 def _transient_key(cleanup_id):
     return "native:namespace-cleanup:" + str(cleanup_id) + ":transient"
+
+
+def _mark_transient(cleanup_id):
+    """Retry soon without consuming backoff for a read race or lock timeout."""
+    try:
+        from app.core.redis import get_redis_raw
+
+        get_redis_raw().set(
+            _transient_key(cleanup_id),
+            "1",
+            ex=TRANSIENT_FLAG_TTL_SECONDS,
+        )
+    except Exception:  # noqa: BLE001 - never mask the original failure
+        logger.warning("cleanup %s could not mark transient", str(cleanup_id)[:8])
 
 
 def _reset_backoff(cleanup_id):
