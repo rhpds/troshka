@@ -75,6 +75,16 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   project, and the stalled tick then failed on its storage gate. Settlement
   and project release now commit the row before their namespace and PV
   reads, and the release-then-orphan-reclaim chain still runs in one tick.
+- Detached virtual-media no longer blocks a teardown. When a VM no longer
+  references its vmedia DataVolume and no BMC command is in flight, the
+  attachment is treated as detached instead of "changed"; the DataVolume's
+  PVC remains a storage binding, so the image is still absence-proven and
+  reclaimed rather than orphaned. A volume that still references the
+  DataVolume in any other shape remains a hard, non-transient failure.
+- A per-project teardown verifies only its own enrollment root and the
+  shared cache roots. It no longer re-verifies every sibling project, so a
+  sibling in teardown can neither block this delete nor make a tick scale
+  with the size of the domain.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

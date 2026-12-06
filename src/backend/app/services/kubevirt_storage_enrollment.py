@@ -215,7 +215,7 @@ def requested_providers(request):
     return {str(p.provider_id) for p in request.projects}
 
 
-def _verify_roots(request, pins, readers):
+def _verify_roots(request, pins, readers, *, scope_project_id=None):
     _validate_bootstrap(request, pins)
     projects = {str(p.project_id): p for p in request.projects}
     if {str(r.project_id) for r in pins.project_roots} != set(projects):
@@ -228,7 +228,12 @@ def _verify_roots(request, pins, readers):
     for provider_id, cluster in aliases.items():
         if readers[provider_id].cluster_identity() != cluster:
             raise ValueError("cluster identity mismatch")
-    for root in pins.project_roots:
+    roots = pins.project_roots
+    if scope_project_id is not None:
+        roots = [r for r in roots if str(r.project_id) == str(scope_project_id)]
+        if len(roots) != 1:
+            raise ValueError("scoped project root is not uniquely enrolled")
+    for root in roots:
         provider_id = str(projects[str(root.project_id)].provider_id)
         kube = readers[provider_id]
         if aliases[provider_id] != root.cluster_key:
@@ -320,9 +325,22 @@ def _verify_pools(pins, backend):
             raise ValueError("pool identity mismatch")
 
 
-def verify_native_enrollment(request, kube_readers, backend_identity_reader, *, pins):
-    """Read only independently selected API identities; never consume a report."""
-    _verify_roots(request, pins, kube_readers)
+def verify_native_enrollment(
+    request,
+    kube_readers,
+    backend_identity_reader,
+    *,
+    pins,
+    scope_project_id=None,
+):
+    """Read only independently selected API identities; never consume a report.
+
+    ``scope_project_id`` limits root verification to one enrolled project. A
+    per-project cleanup must not re-verify every sibling root: a sibling in
+    teardown would otherwise block this project, and one tick would pay for the
+    whole domain.
+    """
+    _verify_roots(request, pins, kube_readers, scope_project_id=scope_project_id)
     _verify_pools(pins, backend_identity_reader)
     if request.empty_domain_bootstrap is not None:
         from app.services.native_initialization import observe

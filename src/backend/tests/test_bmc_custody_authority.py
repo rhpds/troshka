@@ -69,6 +69,26 @@ def test_missing_or_wrong_cluster_profile_does_not_use_environment(
         reader.bmc_authority({"metadata": {"namespace": "project-ns"}})
 
 
+def test_bmc_attachment_classifies_mounted_detached_and_tampered():
+    from helpers.bmc_media_storage import _attachment
+
+    assert (
+        _attachment([{"name": "vmedia-cd", "dataVolume": {"name": "media"}}], "media")
+        == "mounted"
+    )
+    assert _attachment([{"name": "disk-1"}], "media") == "detached"
+    assert (
+        _attachment([{"name": "vmedia-cd", "dataVolume": {"name": "other"}}], "media")
+        == "tampered"
+    )
+    assert (
+        _attachment(
+            [{"name": "x", "persistentVolumeClaim": {"claimName": "media"}}], "media"
+        )
+        == "tampered"
+    )
+
+
 @pytest.mark.parametrize("case", ["qualified", "unproven", "foreign_vm"])
 def test_cleanup_ownership_mount_check_requires_qualified_media(monkeypatch, case):
     from copy import deepcopy
@@ -122,7 +142,7 @@ def test_cleanup_ownership_mount_check_requires_qualified_media(monkeypatch, cas
         assert identities["root"]["metadata"]["uid"] == "root"
         if case == "unproven":
             raise module.ManagedPowerError("bmc_media_authority_required")
-        return {"media": "vm-uid"}
+        return {"media": "vm-uid"}, {}
 
     monkeypatch.setattr(bmc_media_storage, "qualify", qualify)
     kube = SimpleNamespace(projects=lambda _: [root])

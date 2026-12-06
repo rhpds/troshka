@@ -48,8 +48,36 @@ def _claim(dv, rows):
     return pvc
 
 
+def _attachment(volumes, dv_name):
+    """Classify one VM volume list against one vmedia DataVolume.
+
+    ``mounted`` is the recorded shape. ``detached`` means no volume references
+    the DV at all, which is the safe end state after an eject. ``tampered``
+    means something still refers to the DV, but not as the exact vmedia-cd
+    mount, so ownership can no longer be proven.
+    """
+    attached = [v for v in (volumes or []) if v.get("name") == "vmedia-cd"]
+    if attached == [{"name": "vmedia-cd", "dataVolume": {"name": dv_name}}]:
+        return "mounted"
+    if attached:
+        return "tampered"
+    referenced = any(
+        (v.get("dataVolume") or {}).get("name") == dv_name
+        or (v.get("persistentVolumeClaim") or {}).get("claimName") == dv_name
+        for v in (volumes or [])
+    )
+    return "tampered" if referenced else "detached"
+
+
 def qualify(rows, by_uid, api):
-    """Return exact DV/VM mount pairs only after read-only creation/storage checks."""
+    """Return mounted media plus drained detached DVs after read-only checks.
+
+    A detached DV no longer appears in its VM, so it cannot be proven attached
+    but it is also not unsafe: the command authority is asserted drained before
+    and after. Returning it separately lets custody accept it as accounted
+    storage (its PVC is already a binding, so teardown proves image absence)
+    instead of failing the whole project with ``bmc_media_attachment_changed``.
+    """
     candidates = [(dv, by_uid.get(dv["metadata"].get("ownerReferences", [{}])[0].get("uid")))
                   for dv in rows["DataVolume"]]
     candidates = [(dv, vm) for dv, vm in candidates if vm is not None and vm["kind"] == "VirtualMachine"]
@@ -66,19 +94,22 @@ def qualify(rows, by_uid, api):
     power.require(authority is not None, "bmc_media_authority_required")
     authority.assert_drained()
     namespace_uid = api.get("Namespace", None, root["metadata"]["namespace"])["metadata"]["uid"]
-    qualified = {}
+    qualified, detached = {}, {}
     for dv, vm in candidates:
         identity = verify_creation(api, authority, root, namespace_uid, vm, dv)
         _request(api, root, vm, dv, identity)
         pvc = _claim(dv, rows)
         power.verify_pvc(pvc, api)
         volumes = vm["spec"]["template"]["spec"].get("volumes", [])
-        attached = [v for v in volumes if v.get("name") == "vmedia-cd"]
-        power.require(attached == [{"name": "vmedia-cd", "dataVolume": {"name": dv["metadata"]["name"]}}],
-                      "bmc_media_attachment_changed")
-        qualified[dv["metadata"]["name"]] = vm["metadata"]["uid"]
+        name = dv["metadata"]["name"]
+        state = _attachment(volumes, name)
+        power.require(state != "tampered", "bmc_media_attachment_changed")
+        if state == "mounted":
+            qualified[name] = vm["metadata"]["uid"]
+        else:
+            detached[name] = vm["metadata"]["uid"]
     authority.assert_drained()
-    return qualified
+    return qualified, detached
 
 
 def mount_owner(value, by_uid):

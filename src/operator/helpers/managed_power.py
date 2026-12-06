@@ -804,7 +804,13 @@ def validate_profile_nodes(topology, custody):
 def verify_storage(rows, by_uid, api, *, custody=False):
     from helpers.bmc_media_storage import qualify
 
-    media = qualify(rows, by_uid, api) if custody else {}
+    qualified = qualify(rows, by_uid, api) if custody else ({}, {})
+    # Tolerate a helper that predates detached media (plain mapping) so a
+    # mixed-version rollout cannot fail the whole custody check.
+    media, detached = qualified if isinstance(qualified, tuple) else (qualified, {})
+    # Detached media is still this project's storage: its PVC is a binding, so
+    # teardown proves the image absent. Accept it here; do not demand a mount.
+    media = {**media, **detached}
     runtime_kinds = {"Pod", "VirtualMachineInstance", "ReplicaSet"}
     for kind in ("PersistentVolumeClaim", "DataVolume"):
         for value in rows[kind]:

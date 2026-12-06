@@ -477,8 +477,15 @@ def verify(request, kube_readers, backend):
         prepared.mode not in {"retirement", "snapshot-reconcile"},
         "Origin retirement requires independent absence verification",
     )
+    scope_project_id = (
+        None if prepared.mode == "enroll" else str(prepared.root.project_id)
+    )
     manifest = enrollment.verify_native_enrollment(
-        prepared.enrollment, kube_readers, backend, pins=prepared.pins
+        prepared.enrollment,
+        kube_readers,
+        backend,
+        pins=prepared.pins,
+        scope_project_id=scope_project_id,
     )
     kube = kube_readers[str(prepared.intent.provider_id)]
     _live_root(kube, prepared)
@@ -536,7 +543,11 @@ def verify(request, kube_readers, backend):
         )
     _live_root(kube, prepared)
     enrollment.verify_native_enrollment(
-        prepared.enrollment, kube_readers, backend, pins=prepared.pins
+        prepared.enrollment,
+        kube_readers,
+        backend,
+        pins=prepared.pins,
+        scope_project_id=scope_project_id,
     )
     value = VerifiedOriginCustody(
         **(

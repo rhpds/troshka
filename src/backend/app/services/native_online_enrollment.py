@@ -246,8 +246,9 @@ def verify_namespace_ownership(kube, root, *, producers=(), require_mounts=False
     if require_mounts:
         from helpers.bmc_media_storage import qualify
 
-        media = qualify(full, by_uid, api)
-        module.verify_mounts(full, media=media)
+        qualified = qualify(full, by_uid, api)
+        media, detached = qualified if isinstance(qualified, tuple) else (qualified, {})
+        module.verify_mounts(full, media={**media, **detached})
     return pins
 
 
