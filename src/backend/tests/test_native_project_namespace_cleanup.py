@@ -3052,3 +3052,38 @@ def test_retained_cleanup_rejects_unrelated_enrollment(
     ):
         q.advance()
     assert not q.calls
+
+
+def test_settle_releases_the_row_before_delegating(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import native_project_namespace_cleanup as cleanup
+    from app.services import native_project_retirement as retirement
+
+    events = []
+
+    class DB:
+        def commit(self):
+            events.append("commit")
+
+    work = SimpleNamespace(phase="namespace_absent")
+    reclaimed = SimpleNamespace(phase="orphan_reclaim")
+    monkeypatch.setattr(cleanup, "_locked", lambda db, cleanup_id: (None, work))
+    monkeypatch.setattr(
+        retirement,
+        "release_after_namespace",
+        lambda db, cleanup_id, api=None: (
+            events.append("release"),
+            reclaimed,
+        )[1],
+    )
+    monkeypatch.setattr(
+        retirement,
+        "reclaim_orphans",
+        lambda db, cleanup_id, core_api=None: (events.append("reclaim"), reclaimed)[1],
+    )
+
+    result = retirement.settle(DB(), "cleanup-id")
+
+    assert result is reclaimed
+    assert events == ["commit", "release", "reclaim"]

@@ -72,7 +72,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   before provider I/O, and reports a lock timeout as transient contention
   so it retries in a minute without consuming backoff. Previously a session
   that held the row across cluster calls stalled every other tick for that
-  project, and the stalled tick then failed on its storage gate.
+  project, and the stalled tick then failed on its storage gate. Settlement
+  and project release now commit the row before their namespace and PV
+  reads, and the release-then-orphan-reclaim chain still runs in one tick.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

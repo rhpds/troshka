@@ -139,11 +139,13 @@ def release_after_namespace(db, cleanup_id, api=None):
         db.commit()
         _, _, client = _get_k8s_clients(provider)
         api = NamespaceClient(client)
-        project, work = cleanup._locked(db, cleanup_id)
     else:
         # Settlement independently checks absence after the preceding drain.
         # Never inherit that phase's exhausted observation budget.
         api = api.new_observation()
+    # Provider reads must not hold the cleanup row. The re-lock below revalidates
+    # this exact predecessor snapshot before anything is released.
+    db.commit()
     try:
         origin.require(
             api.get("Namespace", None, work.authority.namespace) is None,
@@ -252,11 +254,16 @@ def settle(db, cleanup_id, api=None, *, core_api=None):
     from app.services import native_project_namespace_cleanup as cleanup
 
     _, work = cleanup._locked(db, cleanup_id)
-    if work.phase == "finalized":
-        db.commit()
+    phase = work.phase
+    # The delegates below do provider I/O and re-lock with a predecessor check.
+    # Release the row now instead of holding it across their network calls.
+    db.commit()
+    if phase == "finalized":
         return work
-    if work.phase == "namespace_absent":
+    if phase == "namespace_absent":
         work = release_after_namespace(db, cleanup_id, api=api)
+    # Release advances the phase to orphan_reclaim; settlement chains straight
+    # into it, so read the phase from the returned work, not the first snapshot.
     if work.phase == "orphan_reclaim":
         return reclaim_orphans(db, cleanup_id, core_api=core_api)
     if work.phase == "settled":
