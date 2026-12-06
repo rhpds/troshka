@@ -387,9 +387,7 @@ def _custody_fact(project_id, image_key, producer_id="p"):
             SimpleNamespace(
                 image=image_key,
                 producer_id=producer_id,
-                source=SimpleNamespace(
-                    root=SimpleNamespace(project_id=project_id)
-                ),
+                source=SimpleNamespace(root=SimpleNamespace(project_id=project_id)),
             )
         ],
         snapshot_retirements=[SimpleNamespace(producer_id=producer_id)],
@@ -423,9 +421,7 @@ def test_facts_for_scope_matches_snapshot_source_owner():
         snapshot_retirements=[],
     )
 
-    assert _facts_for_scope([foreign_publication], "project-a") == [
-        foreign_publication
-    ]
+    assert _facts_for_scope([foreign_publication], "project-a") == [foreign_publication]
 
 
 def test_collect_images_does_not_walk_another_project_retired_images(monkeypatch):

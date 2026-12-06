@@ -419,9 +419,7 @@ def _collect_images(
     # Project teardown needs physical absence proof. Unrelated platform cache
     # uncertainty stays nullable; measured tenant quotas do not require its retirement.
     queue.extend((key, 0) for key in retiring_keys)
-    queue.extend(
-        (p.image, 0) for facts in scoped_facts for p in facts.snapshots
-    )
+    queue.extend((p.image, 0) for facts in scoped_facts for p in facts.snapshots)
     # Terminal accounting needs current ancestry for unresolved source heads.
     cleanup_sources = _cleanup_snapshot_sources(snapshot_facts, project_cleanup_scopes)
     isolating = {key for key, _ in cleanup_sources}
