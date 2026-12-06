@@ -1049,3 +1049,76 @@ def test_postgres_support_evidence_ddl_is_immutable(origin_case):
                     conn.execute(text(statement))
         migration.downgrade()
         migration.upgrade()
+
+
+def _exec_operation():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        intent_id="intent",
+        payload={
+            "kind": "exec",
+            "request": {
+                "pod_operation": "pod",
+                "pod_digest": "d",
+                "pod_uid": "uid",
+                "command_digest": "c",
+            },
+        },
+    )
+
+
+def test_completed_target_settles_verified_closed_exec(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import native_origin_ops_state as state
+
+    operation = _exec_operation()
+    pod = SimpleNamespace(intent_id="intent", digest="d")
+
+    def fact(db, target, stage):
+        if target is operation:
+            return {"x": 1} if stage == "local_exit" else None
+        if target is pod and stage == "exec_closed":
+            return {"pod_operation": "pod"}
+        return None
+
+    monkeypatch.setattr(state, "fact", fact)
+    monkeypatch.setattr(
+        state,
+        "_verified_object",
+        lambda db, target: {"uid": "uid"} if target is pod else None,
+    )
+
+    class DB:
+        def get(self, model, key):
+            return pod if key == "pod" else None
+
+    assert state._completed_target(DB(), operation, None) == ("Pod", "uid")
+
+
+def test_completed_target_keeps_unclosed_exec_unresolved(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import native_origin_ops_state as state
+
+    operation = _exec_operation()
+    pod = SimpleNamespace(intent_id="intent", digest="d")
+
+    def fact(db, target, stage):
+        if target is operation:
+            return {"x": 1} if stage == "local_exit" else None
+        return None
+
+    monkeypatch.setattr(state, "fact", fact)
+    monkeypatch.setattr(
+        state,
+        "_verified_object",
+        lambda db, target: {"uid": "uid"} if target is pod else None,
+    )
+
+    class DB:
+        def get(self, model, key):
+            return pod if key == "pod" else None
+
+    assert state._completed_target(DB(), operation, None) is None

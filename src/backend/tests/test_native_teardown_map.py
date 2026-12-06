@@ -222,3 +222,50 @@ def test_stale_pending_claims_reobserve_the_live_namespace(monkeypatch):
     sealed = teardown.seal(SimpleNamespace(), API(), work)
     assert sealed.liabilities.unresolved == []
     assert teardown.map_sealed(sealed)
+
+
+def test_stale_unresolved_pvc_debt_is_dropped_when_claim_is_gone(monkeypatch):
+    work = _work(StorageLiabilities(unresolved=["unresolved_pvc:gone"]))
+
+    class API:
+        def rows(self, kind, namespace):
+            return []
+
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+
+    sealed = teardown.seal(SimpleNamespace(), API(), work)
+
+    assert sealed.liabilities.unresolved == []
+
+
+def test_live_unresolved_pvc_debt_still_blocks(monkeypatch):
+    import pytest
+
+    from app.schemas.quota import AccountingUnavailable
+
+    work = _work(StorageLiabilities(unresolved=["unresolved_pvc:live"]))
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [{"metadata": {"uid": "live"}}]
+            return []
+
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+
+    with pytest.raises(AccountingUnavailable, match="Verified storage coverage"):
+        teardown.seal(SimpleNamespace(), API(), work)

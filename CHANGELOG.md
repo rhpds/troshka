@@ -85,6 +85,14 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   shared cache roots. It no longer re-verifies every sibling project, so a
   sibling in teardown can neither block this delete nor make a tick scale
   with the size of the domain.
+- A pod-exec support outcome whose pod is verified and already closed no
+  longer blocks teardown forever on a missing transport result. The exec is
+  bound to the pod/namespace lifetime instead. Execs with no local exit or
+  with an unknown transport and an open pod still block, exactly as before.
+- A retained `unresolved_pvc:` debt for a claim that no longer exists is
+  dropped when the live namespace is re-observed, symmetric with the
+  existing stale `pending_pvc` handling. A debt for a claim that is still
+  present continues to block.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

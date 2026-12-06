@@ -323,6 +323,21 @@ def _completed_target(db, operation, root):
             }
         ):
             return "Pod", verified["uid"]
+        # An interrupted exec may never record ``returned``. ``close_exec``
+        # only proceeds when no local dispatch is still in flight and fences
+        # the pod; a verified, closed pod is retired with its namespace, so the
+        # exec cannot still be running. Bind it to the pod lifetime instead of
+        # blocking the namespace delete forever on missing transport evidence.
+        if (
+            verified
+            and pod is not None
+            and pod.intent_id == operation.intent_id
+            and pod.digest == request["pod_digest"]
+            and verified["uid"] == request["pod_uid"]
+            and fact(db, operation, "local_exit") is not None
+            and fact(db, pod, "exec_closed") is not None
+        ):
+            return "Pod", verified["uid"]
     elif kind == "filepull" and root is not None:
         expected = {"root_uid": root.root_uid, "request_id": request["request_id"]}
         if (

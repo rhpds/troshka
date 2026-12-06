@@ -155,6 +155,17 @@ def _from_custody(work):
     )
 
 
+def _live_pvc_uids(api, namespace):
+    """Claim UIDs currently present, or None when the namespace cannot be read."""
+    try:
+        return {
+            row["metadata"]["uid"]
+            for row in api.rows("PersistentVolumeClaim", namespace)
+        }
+    except Exception:  # noqa: BLE001 - unreadable list must fail closed
+        return None
+
+
 def _from_live(api, work):
     bindings, debts, soft = _live_bindings(api, work)
     if not hasattr(api, "resolve_csi"):
@@ -163,10 +174,20 @@ def _from_live(api, work):
     private = {b.image_key for b in bindings}
     shared = set(work.liabilities.shared_images)
     private -= shared
+    # A retained debt for a claim that no longer exists is stale evidence, not
+    # a live blocker: the live namespace was just re-observed. Keep the debt
+    # only while the claim is still present (or when the list is unavailable).
+    live_pvcs = _live_pvc_uids(api, work.authority.namespace)
     kept = [
         d
         for d in work.liabilities.unresolved
-        if d not in _SOFT_COVERAGE and not d.startswith("pending_pvc:")
+        if d not in _SOFT_COVERAGE
+        and not d.startswith("pending_pvc:")
+        and (
+            not d.startswith("unresolved_pvc:")
+            or live_pvcs is None
+            or d.split(":", 1)[1] in live_pvcs
+        )
     ]
     liabilities = StorageLiabilities(
         bindings=bindings,
