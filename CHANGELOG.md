@@ -621,4 +621,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   one hour, with prod configured for forty minutes. The release tooling also
   retries the Argo pin when a concurrent writer (Image Updater or Argo self-heal)
   bumps the Application's resourceVersion between read and patch, instead of
-  failing the release mid-promotion and requiring a manual resume.
+  failing the release mid-promotion and requiring a manual resume. Verifying the
+  enrollment pins no longer requires a neighbour's TroshkaProject to still exist
+  while that neighbour is mid-teardown, so one finished project can no longer
+  block every other project's cleanups; a live project with a missing CR still
+  fails. Collection jobs are also sized from the verification budget rather than
+  from a literal, so a collection can never be shorter than the scan it runs.

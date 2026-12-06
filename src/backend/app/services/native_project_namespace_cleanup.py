@@ -15,6 +15,7 @@ from app.schemas.native_project_cleanup import (
     ProjectNamespaceCleanup,
     VMTarget,
 )
+from app.schemas.quota import AccountingUnavailable
 from app.services import native_cleanup_authority as authority
 from app.services import native_deployment_origin as origin
 from app.services import quota_operations
@@ -1068,7 +1069,6 @@ def _seal_with_collection(db, api, work, seal, require_coverage):
     debt. Request one cleanup-priority scan and let the next tick seal; a real
     debt still fails after that.
     """
-    from app.schemas.quota import AccountingUnavailable
 
     try:
         return seal(db, api, work)
@@ -1093,7 +1093,6 @@ def _ensure_teardown_coverage(db, api, work):
     skip this, so orphan CR completion could not prove
     ``troshka.redhat.com/finalizer`` registration and hung forever.
     """
-    from app.schemas.quota import AccountingUnavailable
     from app.services.native_cleanup_storage import recover, require_coverage
     from app.services.native_teardown_map import hard_debts, map_sealed, seal
 
@@ -1303,7 +1302,6 @@ def _failure_reason(error):
     Kubernetes ``ApiException``) can embed request URLs or kubeconfig paths, and
     this string is persisted and rendered in the admin UI.
     """
-    from app.schemas.quota import AccountingUnavailable
 
     if isinstance(error, (AccountingUnavailable, ValueError)):
         text = str(error).strip()

@@ -43,12 +43,24 @@ def settings():
 MAX_COLLECTION_JOB_TIMEOUT = 3600
 
 
+def _scan_budget():
+    """Budget the storage verification itself is allowed, plus margin."""
+    try:
+        return int(
+            getattr(config, "native_origin", {}).get(
+                "verification_timeout_seconds", 900
+            )
+        )
+    except Exception:  # noqa: BLE001 - fall back to the documented default
+        return 900
+
+
 def _timeout():
+    """Collection budget: never smaller than the scan it has to run."""
+    configured = int(settings().get("job_timeout_seconds", 900))
     return max(
         30,
-        min(
-            MAX_COLLECTION_JOB_TIMEOUT, int(settings().get("job_timeout_seconds", 900))
-        ),
+        min(MAX_COLLECTION_JOB_TIMEOUT, max(configured, _scan_budget() + 120)),
     )
 
 

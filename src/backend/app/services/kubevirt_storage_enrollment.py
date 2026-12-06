@@ -255,6 +255,19 @@ def _verify_cache_roots(pins, readers, aliases):
                 raise ValueError("cache namespace identity mismatch")
 
 
+def _project_in_teardown(project_id):
+    """Whether this project is mid-teardown (or already released)."""
+    from app.core.database import SessionLocal
+    from app.models.project import Project
+
+    try:
+        with SessionLocal() as db:
+            row = db.get(Project, str(project_id))
+            return row is None or row.state in {"cleanup_pending", "deleting"}
+    except Exception:  # noqa: BLE001 - unknown state must not widen the guard
+        return False
+
+
 def _verify_project(kube, root):
     if (
         kube.namespace(root.namespace).get("metadata", {}).get("uid")
@@ -262,6 +275,12 @@ def _verify_project(kube, root):
     ):
         raise ValueError("namespace identity mismatch")
     projects = kube.projects(root.namespace)
+    if not projects and _project_in_teardown(root.project_id):
+        # This root's own project is being torn down and its CR was deleted as a
+        # deliberate step of that teardown. Requiring it to still exist made one
+        # finished project break verification for every other project on the
+        # cluster, so the fleet could never converge.
+        return
     if len(projects) != 1:
         # Distinguish "absent" from "duplicated". The old single message sent
         # investigations looking for duplicate CRs when the list was empty.

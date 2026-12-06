@@ -257,8 +257,9 @@ class TestProjectIdentityDiagnostic:
             def projects(name):
                 return []
 
-        with pytest.raises(ValueError) as excinfo:
-            enrollment._verify_project(Kube(), self._root())
+        with patch.object(enrollment, "_project_in_teardown", return_value=False):
+            with pytest.raises(ValueError) as excinfo:
+                enrollment._verify_project(Kube(), self._root())
         message = str(excinfo.value)
         assert "count=0" in message
         assert "troshka-x" in message
@@ -527,4 +528,59 @@ class TestCollectionTimeoutCeiling:
         ):
             assert jobs._timeout() == jobs.MAX_COLLECTION_JOB_TIMEOUT
         with patch.object(jobs, "settings", return_value={}):
-            assert jobs._timeout() == 900
+            assert jobs._timeout() == jobs._scan_budget() + 120
+
+
+class TestConvergeInsteadOfDeadlock:
+    """One project finishing must not break verification for its neighbours."""
+
+    @staticmethod
+    def _root(namespace="troshka-x", project_id="p-1"):
+        return type(
+            "R",
+            (),
+            {
+                "namespace": namespace,
+                "namespace_uid": "ns-uid",
+                "project_cr_uid": "cr-uid",
+                "project_id": project_id,
+                "deployment_generation": None,
+            },
+        )()
+
+    @staticmethod
+    def _kube(projects):
+        class K:
+            @staticmethod
+            def namespace(name):
+                return {"metadata": {"uid": "ns-uid"}}
+
+            @staticmethod
+            def projects(name):
+                return projects
+
+        return K()
+
+    def test_absent_cr_is_tolerated_while_its_project_is_in_teardown(self):
+        from app.services import kubevirt_storage_enrollment as enrollment
+
+        with patch.object(enrollment, "_project_in_teardown", return_value=True):
+            enrollment._verify_project(self._kube([]), self._root())
+
+    def test_absent_cr_for_a_live_project_still_fails(self):
+        from app.services import kubevirt_storage_enrollment as enrollment
+
+        with patch.object(enrollment, "_project_in_teardown", return_value=False):
+            with pytest.raises(ValueError, match="count=0"):
+                enrollment._verify_project(self._kube([]), self._root())
+
+    def test_duplicates_still_fail_even_in_teardown(self):
+        from app.services import kubevirt_storage_enrollment as enrollment
+
+        dupes = [
+            {"metadata": {"name": "a", "uid": "u1"}},
+            {"metadata": {"name": "b", "uid": "u2"}},
+        ]
+        with patch.object(enrollment, "_project_in_teardown", return_value=True):
+            with pytest.raises(ValueError, match="count=2"):
+                enrollment._verify_project(self._kube(dupes), self._root())
