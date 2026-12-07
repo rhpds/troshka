@@ -130,6 +130,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   The cleanup authority identity still must match, but liabilities that were
   legitimately recomputed from the live namespace are logged and used
   instead of raising and dropping that project's storage scope.
+- A cleanup that loses a storage `resourceVersion` precondition now reports
+  the HTTP status and retries as transient contention. The origin inventory
+  client collapsed every non-2xx into "API unavailable", so a 409 raised
+  while deleting a project's own CRs read as a cluster outage and consumed
+  the exponential retry budget instead of re-listing on the next tick.
 - The operator preflight no longer demands SCC membership for helper service
   accounts in a draining namespace (terminating, or with no TroshkaProject),
   so a project mid-teardown cannot block an unrelated operator rollout. An
