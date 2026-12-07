@@ -373,13 +373,16 @@ class _SnapshotDB:
         return SimpleNamespace(id=key)
 
 
-def _snapshot(domain_id, bindings, project_scope=None):
+def _snapshot(domain_id, bindings, project_scope=None, retained=None):
     return SimpleNamespace(
         domain_id=domain_id,
         accepted=True,
         payload=dict(
             project_scope=str(project_scope) if project_scope is not None else None,
-            retained_bindings=[b.model_dump(mode="json") for b in bindings],
+            volume_bindings=[b.model_dump(mode="json") for b in bindings],
+            retained_bindings=[
+                b.model_dump(mode="json") for b in (retained or bindings)
+            ],
         ),
     )
 
@@ -555,3 +558,58 @@ def test_domain_wide_snapshot_is_not_cleanup_scoped_coverage(monkeypatch):
 
     with pytest.raises(AccountingUnavailable, match="Verified storage coverage"):
         teardown.seal(db, API(), work)
+
+
+def test_snapshot_union_covers_a_replacement_only_in_the_live_scan(monkeypatch):
+    """volume_bindings has the recreated claim; retained_bindings has the old one."""
+    root = ProjectRoot(
+        project_id=uuid4(),
+        cluster_key="c",
+        namespace="ns",
+        namespace_uid="u",
+        project_cr_uid="r",
+    )
+    old = _binding(root, "old", "csi-vol-old")
+    new = _binding(root, "new", "csi-vol-new")
+    work = _work(
+        StorageLiabilities(
+            bindings=[old],
+            private_images=[old.image_key],
+            unresolved=["unresolved_pvc:new"],
+        ),
+        root=root,
+    )
+    db = _SnapshotDB(
+        [
+            _snapshot(
+                work.authority.domain_id,
+                [new],
+                work.authority.project_id,
+                retained=[old],
+            )
+        ]
+    )
+    monkeypatch.setattr(teardown, "_from_authority", lambda *a: None)
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [{"metadata": {"uid": "new"}}]
+            return []
+
+    sealed = teardown.seal(db, API(), work)
+
+    assert {b.pvc_uid for b in sealed.liabilities.bindings} == {"old", "new"}
+    assert {k.image_id for k in sealed.liabilities.private_images} == {
+        "csi-vol-old",
+        "csi-vol-new",
+    }
+    assert sealed.liabilities.unresolved == []

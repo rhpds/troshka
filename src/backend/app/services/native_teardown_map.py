@@ -287,6 +287,12 @@ def _from_snapshot(db, work, live_pvcs):
     that this teardown's claims were observed on purpose. Accept one only when
     every live claim is present, the same fail-closed rule the receipt path
     uses; missing or unreadable evidence simply falls through to the live scan.
+
+    The report carries two claim sets and neither is a superset:
+    ``volume_bindings`` is the live scan (a recreated claim appears here only)
+    and ``retained_bindings`` is the custody-held set (a superseded claim
+    appears here only). Take their union keyed by claim UID, or the replacement
+    claim that caused the block is the one claim excluded.
     """
     from app.models.kubevirt_storage import NativeStorageSnapshot
 
@@ -308,7 +314,14 @@ def _from_snapshot(db, work, live_pvcs):
         payload = report.payload or {}
         if str(payload.get("project_scope")) != str(selected.project_id):
             continue
-        rows = payload.get("retained_bindings") or payload.get("volume_bindings") or []
+        rows, seen = [], set()
+        for field in ("volume_bindings", "retained_bindings"):
+            for row in payload.get(field) or []:
+                uid = row.get("pvc_uid")
+                if uid in seen:
+                    continue
+                seen.add(uid)
+                rows.append(row)
         matched = [row for row in rows if _same_root(row.get("root"), root)]
         if not matched:
             continue
