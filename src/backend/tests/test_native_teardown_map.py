@@ -269,3 +269,62 @@ def test_live_unresolved_pvc_debt_still_blocks(monkeypatch):
 
     with pytest.raises(AccountingUnavailable, match="Verified storage coverage"):
         teardown.seal(SimpleNamespace(), API(), work)
+
+
+def test_stale_unresolved_pvc_uses_the_current_receipt(monkeypatch):
+    from app.services import native_cleanup_authority
+
+    key = ImageKey(ceph_fsid="fsid", pool_id=1, rbd_namespace="", image_id="csi-vol-1")
+    root = ProjectRoot(
+        project_id=uuid4(),
+        cluster_key="c",
+        namespace="ns",
+        namespace_uid="u",
+        project_cr_uid="r",
+    )
+    binding = VolumeBinding(
+        root=root,
+        pvc_uid="pvc",
+        pv_uid="pv",
+        csi_driver="rbd.csi.ceph.com",
+        volume_handle="handle",
+        image_key=key,
+    )
+    work = _work(
+        StorageLiabilities(
+            bindings=[binding],
+            private_images=[key],
+            unresolved=["unresolved_pvc:pvc"],
+        ),
+        root=root,
+    )
+    clean = StorageLiabilities(bindings=[binding], private_images=[key], unresolved=[])
+
+    monkeypatch.setattr(
+        native_cleanup_authority,
+        "resolve",
+        lambda db, project: (work.authority, clean),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+
+    class DB:
+        def get(self, model, key):
+            return SimpleNamespace(id=key)
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [{"metadata": {"uid": "pvc"}}]
+            return []
+
+    sealed = teardown.seal(DB(), API(), work)
+
+    assert sealed.liabilities.unresolved == []
+    assert sealed.liabilities.bindings == [binding]

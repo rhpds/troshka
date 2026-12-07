@@ -146,6 +146,42 @@ def _clear_soft(unresolved):
     return [d for d in unresolved if d not in _SOFT_COVERAGE]
 
 
+def _from_authority(db, api, work):
+    """Fresh liabilities from the current custody receipt, or None.
+
+    A retained map can carry stale claim debts (``pending_pvc``/``unresolved_pvc``)
+    for a claim that has since been re-observed. The receipt already holds the
+    authoritative bindings and an empty debt set; prefer it to the stale payload
+    (and to the live namespace, which cannot resolve images).
+    """
+    from app.models.project import Project
+    from app.services import native_cleanup_authority as authority
+
+    try:
+        project = db.get(Project, str(work.authority.project_id))
+        if project is None:
+            return None
+        resolved = authority.resolve(db, project)
+    except Exception:  # noqa: BLE001 - fall back to the live/collection path
+        return None
+    if resolved is None or resolved[0] != work.authority:
+        return None
+    liabilities = resolved[1]
+    # Coverage, not provenance: only accept the receipt when it accounts for
+    # every claim the namespace still has. An enrolment-time or partial receipt
+    # must never authorise deletion.
+    try:
+        live = {
+            row["metadata"]["uid"]
+            for row in api.rows("PersistentVolumeClaim", work.authority.namespace)
+        }
+    except Exception:  # noqa: BLE001 - unreadable namespace must not authorise
+        return None
+    if not live <= {binding.pvc_uid for binding in liabilities.bindings}:
+        return None
+    return liabilities
+
+
 def _from_custody(work):
     liabilities = work.liabilities
     if not liabilities.bindings and not liabilities.private_images:
@@ -216,10 +252,15 @@ def seal(db, api, work):
     # instead of treating those stale claims as permanent hard debt; the live
     # scan still records debts for currently unbound PVCs.
     stale_claims = any(
-        debt.startswith("pending_pvc:") for debt in work.liabilities.unresolved
+        debt.startswith(("pending_pvc:", "unresolved_pvc:"))
+        for debt in work.liabilities.unresolved
     )
     liabilities = None if stale_claims else _from_custody(work)
     source = "custody"
+    if liabilities is None and stale_claims:
+        liabilities = _from_authority(db, api, work)
+        if liabilities is not None and hard_debts(liabilities):
+            liabilities = None
     if liabilities is None:
         liabilities, soft = _from_live(api, work)
         source = "live-namespace"

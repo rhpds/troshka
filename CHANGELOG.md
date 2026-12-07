@@ -134,6 +134,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   locks in different orders, so Postgres can pick one as the deadlock
   victim; the cleanup request now rolls back and retries on 40P01/40001
   instead of returning an error and leaving the project untouched.
+- A teardown map carrying a stale live `unresolved_pvc` debt now re-reads the
+  current custody receipt instead of blocking forever, but only when that
+  receipt covers every claim the namespace still has. An enrolment-time or
+  partial receipt still cannot authorise deletion.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
