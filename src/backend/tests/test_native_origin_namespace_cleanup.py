@@ -1381,3 +1381,39 @@ def test_late_platform_default_requires_new_persisted_seal(cleanup_case, monkeyp
             )
             == 2
         )
+
+
+def test_inventory_conflict_keeps_status_and_is_retryable():
+    """A precondition conflict must not read as an outage or consume backoff."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.services.native_origin_namespace_cleanup import InventoryClient
+    from app.services.native_project_namespace_cleanup import is_transient_contention
+
+    def response(status):
+        item = Mock(status=status)
+        item.read.return_value = b'{"metadata":{"uid":"original"}}'
+        return item
+
+    transport = Mock(return_value=response(409))
+    client = SimpleNamespace(
+        default_headers={},
+        configuration=SimpleNamespace(host="https://fixture.invalid"),
+        update_params_for_auth=Mock(),
+        rest_client=SimpleNamespace(pool_manager=SimpleNamespace(request=transport)),
+    )
+    api = InventoryClient(client)
+
+    with pytest.raises(
+        AccountingUnavailable, match=r"resource conflict \(HTTP 409\)"
+    ) as conflict:
+        api.delete_namespace("original", "uid-pinned", "rv-pinned")
+    assert is_transient_contention(str(conflict.value))
+
+    transport.return_value = response(503)
+    with pytest.raises(
+        AccountingUnavailable, match=r"API unavailable \(HTTP 503\)"
+    ) as outage:
+        api.delete_namespace("original", "uid-pinned", "rv-pinned")
+    assert not is_transient_contention(str(outage.value))
