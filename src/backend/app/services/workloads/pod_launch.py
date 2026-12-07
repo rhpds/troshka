@@ -478,7 +478,7 @@ def _launch_kubevirt(
 ) -> str:
     """KubeVirt runner-pod path: build Pod+Secret manifests and create via k8s."""
     from app.services.ocp.ops_pod_scaffold import build_ops_pod_kubevirt_manifests
-    from app.services.providers.kubevirt import _project_ns, create_ops_pod
+    from app.services.providers.kubevirt import _project_ns, create_transient_pod
 
     # Resolve the provider from the HOST (a project row carries no provider_id;
     # the KubeVirt provider lives on the host). Reuse it for the namespace too.
@@ -501,7 +501,7 @@ def _launch_kubevirt(
         restart_policy="Never",
         mount_project_ceph_secret=topology_has_ceph(topology or {}),
     )
-    create_ops_pod(provider, project.id, pod, secret)
+    create_transient_pod(provider, project.id, pod, secret)
     return f"workload-runner-{project.id[:8]}"
 
 
