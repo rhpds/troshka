@@ -126,6 +126,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   accounts in a draining namespace (terminating, or with no TroshkaProject),
   so a project mid-teardown cannot block an unrelated operator rollout. An
   unreadable namespace state still fails closed and checks the SCC.
+- A deploy failure now rolls back before recording the error, so an aborted
+  transaction (for example a worker DB-pool timeout) can no longer replace
+  the real cause with `InFailedSqlTransaction` in the project's error state.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

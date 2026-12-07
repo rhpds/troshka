@@ -10667,8 +10667,11 @@ def _deploy_handle_failure(s, project_id, exception):
     """Handle unexpected exception during deploy."""
     from app.services.native_deployment_preflight import worker_allowed
 
+    # The failure may itself have aborted the transaction (a DB error such as a
+    # pool timeout). Roll back first: otherwise the recovery query fails with
+    # InFailedSqlTransaction and that masks the real cause in the UI.
+    s.rollback()
     if not worker_allowed(project_id):
-        s.rollback()
         return
     logger.exception("Deploy %s failed unexpectedly", project_id[:8])
     _delete_deploy_progress(project_id)
