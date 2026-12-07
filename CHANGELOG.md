@@ -118,6 +118,14 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   evidence no longer matches. Previously a single inconsistent scope
   crashed the dispatcher iteration before any tick was dispatched, so no
   project could progress.
+- A live-resealed teardown map is no longer treated as a predecessor change.
+  The cleanup authority identity still must match, but liabilities that were
+  legitimately recomputed from the live namespace are logged and used
+  instead of raising and dropping that project's storage scope.
+- The operator preflight no longer demands SCC membership for helper service
+  accounts in a draining namespace (terminating, or with no TroshkaProject),
+  so a project mid-teardown cannot block an unrelated operator rollout. An
+  unreadable namespace state still fails closed and checks the SCC.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

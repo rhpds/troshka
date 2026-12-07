@@ -1218,13 +1218,28 @@ def storage_scopes(db, domain_id=None, *, settled_only=False, cleanup_id=None):
             if project is None:
                 continue
             resolved = authority.resolve(db, project)
+            # The authority identity is the predecessor: it must not change.
             origin.require(
-                resolved is not None
-                and resolved[0] == selected
-                and resolved[1].model_dump(exclude={"unresolved"})
-                == work.liabilities.model_dump(exclude={"unresolved"}),
-                "Cleanup storage scope predecessor changed",
+                resolved is not None, "Cleanup storage scope predecessor changed"
             )
+            if TYPE_CHECKING:
+                assert resolved is not None
+            origin.require(
+                resolved[0] == selected, "Cleanup storage scope predecessor changed"
+            )
+            # The liabilities may legitimately differ: a tick reseals the map
+            # from the live namespace (dropping stale claims, detached media),
+            # while the receipt still describes the enrolment-time snapshot.
+            # That is progress, not a predecessor change, and must be recorded
+            # rather than turning one project's scope into a dispatcher outage.
+            if resolved[1].model_dump(
+                exclude={"unresolved"}
+            ) != work.liabilities.model_dump(exclude={"unresolved"}):
+                logger.info(
+                    "cleanup %s storage map differs from receipt liabilities; "
+                    "using the resealed live map",
+                    str(work.id)[:8],
+                )
         result.append(
             CleanupStorageScope(
                 intent_id=work.id,

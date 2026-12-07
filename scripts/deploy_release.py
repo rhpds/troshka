@@ -566,10 +566,50 @@ def scc_users(kc, scc_name):
     return list(json.loads(raw).get("users") or [])
 
 
+def _namespace_draining(kc, namespace):
+    """True when a namespace is terminating or its TroshkaProject is gone.
+
+    A project mid-teardown keeps its helper deployments (and their service
+    accounts) until the namespace drains. Demanding SCC membership for those
+    helpers blocks an unrelated operator rollout: the workload is being
+    removed, so pod creation will never be attempted.
+    """
+    try:
+        raw = oc(kc, "get", "namespace", namespace, "--ignore-not-found", "-o", "json")
+        if not raw:
+            return True
+        data = json.loads(raw)
+        if not isinstance(data, dict) or "metadata" not in data:
+            return False  # not a namespace object: do not guess
+        if (data["metadata"] or {}).get("deletionTimestamp"):
+            return True
+        projects = oc(
+            kc,
+            "get",
+            "troshkaprojects.troshka.redhat.com",
+            "-n",
+            namespace,
+            "--ignore-not-found",
+            "-o",
+            "json",
+        )
+        if not projects:
+            return False
+        data = json.loads(projects)
+        if not isinstance(data, dict) or "items" not in data:
+            return False
+        return not data["items"]
+    except Exception:  # noqa: BLE001 - unreadable state must not skip the check
+        return False
+
+
 def preflight_scc(kc, dep):
     """Fail fast when the pod SA is missing from required SCCs (avoids 300s FailedCreate)."""
     namespace = dep["metadata"]["namespace"]
     name = dep["metadata"]["name"]
+    if _namespace_draining(kc, namespace):
+        print(f"{namespace}/{name}: namespace draining; skipping SCC membership preflight")
+        return
     sa = deployment_service_account(dep)
     sccs = required_sccs_for_sa(sa)
     if not sccs:

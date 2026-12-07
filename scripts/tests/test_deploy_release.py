@@ -959,6 +959,7 @@ def test_api_defaulted_identity_does_not_restart_current_operator(release, monke
     container["env"].append({"name": "IMAGE_TAG", "value": "production"})
     monkeypatch.setattr(release, "read_deployment", lambda *args: dep)
     monkeypatch.setattr(release, "preflight_networks", lambda *args: None)
+    monkeypatch.setattr(release, "preflight_scc", lambda *args: None)
     monkeypatch.setattr(release, "verify_live", lambda *args: None)
     monkeypatch.setattr(release, "wait_rollout", lambda *args: pytest.fail("unexpected rollout"))
     calls = []
@@ -1008,6 +1009,7 @@ def test_operator_contract_patch_failure_aborts_before_image_update(release, mon
     dep["spec"]["template"]["spec"]["containers"][0]["image"] = release.REGISTRY + "operator:production"
     monkeypatch.setattr(release, "read_deployment", lambda *args: dep)
     monkeypatch.setattr(release, "preflight_networks", lambda *args: None)
+    monkeypatch.setattr(release, "preflight_scc", lambda *args: None)
     calls = []
 
     def denied(*args):
@@ -1159,7 +1161,8 @@ def test_preflight_scc_accepts_present_membership(release, monkeypatch):
     seen = []
 
     def oc(kc, *args, **kwargs):
-        seen.append(args[2])
+        if args[:2] == ("get", "scc"):
+            seen.append(args[2])
         return json.dumps(
             {"users": ["system:serviceaccount:troshka-abc:troshka-network"]}
         )
@@ -1213,3 +1216,56 @@ def test_ensure_argo_ready_deletes_orphans_then_fails_with_list(release, monkeyp
         release.ensure_argo_ready("kc", "troshka")
     assert any(c[0] == "delete" and c[1] == "clusterrole" for c in calls)
     assert any(c[0] == "delete" and c[1] == "clusterrolebinding" for c in calls)
+
+
+def _scc_dep():
+    return {"metadata": {"namespace": "ns", "name": "helper"}, "spec": {}}
+
+
+def test_scc_preflight_skips_terminating_namespace(release, monkeypatch):
+    monkeypatch.setattr(
+        release,
+        "oc",
+        lambda kc, *args, **kw: '{"metadata":{"deletionTimestamp":"2026-12-07T00:00:00Z"}}',
+    )
+    monkeypatch.setattr(
+        release,
+        "required_sccs_for_sa",
+        lambda sa: pytest.fail("must not check SCCs for a draining namespace"),
+    )
+
+    release.preflight_scc("kc", _scc_dep())
+
+
+def test_scc_preflight_skips_namespace_without_project(release, monkeypatch):
+    def fake(kc, *args, **kw):
+        if args[1] == "namespace":
+            return '{"metadata":{}}'
+        return '{"items":[]}'
+
+    monkeypatch.setattr(release, "oc", fake)
+    monkeypatch.setattr(
+        release,
+        "required_sccs_for_sa",
+        lambda sa: pytest.fail("must not check SCCs without a live project"),
+    )
+
+    release.preflight_scc("kc", _scc_dep())
+
+
+def test_scc_preflight_still_checks_a_live_project(release, monkeypatch):
+    def fake(kc, *args, **kw):
+        if args[1] == "namespace":
+            return '{"metadata":{}}'
+        if args[1].startswith("troshkaprojects"):
+            return '{"items":[{"metadata":{"name":"project"}}]}'
+        if args[1] == "scc":
+            return '{"users":[]}'
+        return ""
+
+    monkeypatch.setattr(release, "oc", fake)
+    monkeypatch.setattr(release, "deployment_service_account", lambda dep: "helper")
+    monkeypatch.setattr(release, "required_sccs_for_sa", lambda sa: ["troshka-gateway"])
+
+    with pytest.raises(RuntimeError, match="not in SCC"):
+        release.preflight_scc("kc", _scc_dep())
