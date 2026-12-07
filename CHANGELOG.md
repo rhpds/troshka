@@ -141,6 +141,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 - Operator dispatch pauses now use a dedicated `native:quiesce:` key space
   and are checked explicitly by the cleanup and collection dispatchers, so a
   pause can no longer be mistaken for (or silently extend) normal backoff.
+- A release no longer waits for a running OpenShift install monitor. Install
+  monitors are idempotent and re-attached on deploy-worker startup, so the
+  idle gate ignores them (and reports what, if anything, is still blocking);
+  cleanup ticks, collections and every other job still block promotion.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

@@ -245,8 +245,8 @@ def test_application_verifies_enabled_collector_publisher(release, monkeypatch, 
 
 @pytest.mark.parametrize("kind", ["queued", "started", "deferred", "scheduled"])
 def test_idle_rejects_every_unfinished_job_registry(release, monkeypatch, kind):
-    queue = {"queue": "default", "queued": 0, "started": 0, "deferred": 0, "scheduled": 0}
-    queue[kind] = 1
+    queue = {"queue": "default", "queued": 0, "started": [], "deferred": 0, "scheduled": 0}
+    queue[kind] = ["app.services.native_project_namespace_cleanup.reconcile"] if kind == "started" else 1
     monkeypatch.setattr(release, "oc", lambda *args: json.dumps([queue]))
     with pytest.raises(RuntimeError, match="reconcile"):
         release.idle("/tmp/cluster")
@@ -271,9 +271,15 @@ def test_idle_reads_registries_without_cleanup(release, monkeypatch, capsys):
             visited.append(self.name)
             return []
 
-    modules = {name: ModuleType(name) for name in ("app", "app.core", "app.core.redis", "rq", "rq.registry")}
+    modules = {
+        name: ModuleType(name)
+        for name in ("app", "app.core", "app.core.redis", "rq", "rq.registry", "rq.job")
+    }
     modules["app.core.redis"].get_redis_raw = lambda: connection
     modules["rq"].Queue = SimpleNamespace(all=lambda **kwargs: [SimpleNamespace(name="default", count=0)])
+    modules["rq.job"].Job = SimpleNamespace(
+        fetch=lambda *args, **kwargs: SimpleNamespace(func_name="unused")
+    )
     for name in ("StartedJobRegistry", "DeferredJobRegistry", "ScheduledJobRegistry"):
         setattr(modules["rq.registry"], name, Registry)
     for name, module in modules.items():
@@ -1269,3 +1275,62 @@ def test_scc_preflight_still_checks_a_live_project(release, monkeypatch):
 
     with pytest.raises(RuntimeError, match="not in SCC"):
         release.preflight_scc("kc", _scc_dep())
+
+
+def _idle_payload(started=(), queued=0):
+    return json.dumps(
+        [
+            {
+                "queue": "project_lifecycle",
+                "queued": queued,
+                "started": list(started),
+                "deferred": 0,
+                "scheduled": 0,
+            }
+        ]
+    )
+
+
+def test_is_resumable_monitor_classifies_install_monitors(release):
+    assert release.is_resumable_monitor(
+        "app.services.deploy_service._ops_pod_install_monitor_job"
+    )
+    assert release.is_resumable_monitor(
+        "app.services.kubevirt_deploy_recovery.resume_kubevirt_deploy_monitor"
+    )
+    assert not release.is_resumable_monitor(
+        "app.services.native_project_namespace_cleanup.reconcile"
+    )
+    assert not release.is_resumable_monitor(None)
+
+
+def test_idle_ignores_a_resumable_install_monitor(release, monkeypatch):
+    monkeypatch.setattr(
+        release,
+        "oc",
+        lambda *a, **k: _idle_payload(
+            ["app.services.deploy_service._ops_pod_install_monitor_job"]
+        ),
+    )
+
+    release.idle("kc")
+
+
+def test_idle_blocks_on_a_cleanup_tick(release, monkeypatch):
+    monkeypatch.setattr(
+        release,
+        "oc",
+        lambda *a, **k: _idle_payload(
+            ["app.services.native_project_namespace_cleanup.reconcile"]
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Jobs are active"):
+        release.idle("kc")
+
+
+def test_idle_blocks_on_queued_work(release, monkeypatch):
+    monkeypatch.setattr(release, "oc", lambda *a, **k: _idle_payload(queued=1))
+
+    with pytest.raises(RuntimeError, match="Jobs are active"):
+        release.idle("kc")

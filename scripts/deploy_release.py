@@ -794,15 +794,31 @@ def cluster(
     print(f"{Path(kc).name}: verified all {len(targets)} deployments", flush=True)
 
 
+# Idempotent install monitors are re-attached on deploy-worker startup
+# (resume_ops_pod_monitors), so a rollout may interrupt them. Waiting for a
+# 30-60 minute OCP install to finish before every promotion is not acceptable.
+RESUMABLE_MONITORS = (
+    "_ops_pod_install_monitor_job",
+    "resume_kubevirt_deploy_monitor",
+)
+
+
+def is_resumable_monitor(func_name):
+    return bool(func_name) and func_name.endswith(RESUMABLE_MONITORS)
+
+
 def idle(kc):
     code = (
         "import json; from app.core.redis import get_redis_raw; "
         "from rq import Queue; from rq.registry import StartedJobRegistry, DeferredJobRegistry, ScheduledJobRegistry; "
-        'r=get_redis_raw(); print(json.dumps([{"queue":q.name,"queued":q.count,'
-        '"started":len(StartedJobRegistry(q.name,connection=r).get_job_ids(cleanup=False)),'
-        '"deferred":len(DeferredJobRegistry(q.name,connection=r).get_job_ids(cleanup=False)),'
-        '"scheduled":len(ScheduledJobRegistry(q.name,connection=r).get_job_ids(cleanup=False))}'
-        ' for q in Queue.all(connection=r)]))'
+        "from rq.job import Job; "
+        "r=get_redis_raw(); "
+        "S=lambda q: StartedJobRegistry(q.name,connection=r).get_job_ids(cleanup=False); "
+        "D=lambda q: DeferredJobRegistry(q.name,connection=r).get_job_ids(cleanup=False); "
+        "C=lambda q: ScheduledJobRegistry(q.name,connection=r).get_job_ids(cleanup=False); "
+        "print(json.dumps([{'queue':q.name,'queued':q.count,"
+        "'started':[Job.fetch(i,connection=r).func_name for i in S(q)],"
+        "'deferred':len(D(q)),'scheduled':len(C(q))} for q in Queue.all(connection=r)]))"
     )
     queues = json.loads(
         oc(
@@ -817,9 +833,37 @@ def idle(kc):
             code,
         )
     )
-    if any(q["queued"] or q["started"] or q["deferred"] or q["scheduled"] for q in queues):
+    blocking = [
+        (q["queue"], name)
+        for q in queues
+        for name in q["started"]
+        if not is_resumable_monitor(name)
+    ]
+    busy = [
+        (q["queue"], q["queued"], q["deferred"], q["scheduled"])
+        for q in queues
+        if q["queued"] or q["deferred"] or q["scheduled"]
+    ]
+    ignored = [
+        name for q in queues for name in q["started"] if is_resumable_monitor(name)
+    ]
+    if busy or blocking:
+        detail = ", ".join(
+            f"{queue}: queued={queued} deferred={deferred} scheduled={scheduled}"
+            for queue, queued, deferred, scheduled in busy
+        )
+        started = ", ".join(
+            f"{queue}:{name.rsplit('.', 1)[-1]}" for queue, name in blocking
+        )
         raise RuntimeError(
-            "Jobs are active, queued, deferred or scheduled; reconcile them before promotion"
+            "Jobs are active, queued, deferred or scheduled; reconcile them before "
+            f"promotion ({detail or 'no queued work'}; started={started or 'none'})"
+        )
+    for name in ignored:
+        print(
+            f"Ignoring resumable monitor {name.rsplit('.', 1)[-1]} "
+            "(re-attached on worker startup)",
+            flush=True,
         )
     print("Job queues are idle", flush=True)
 
