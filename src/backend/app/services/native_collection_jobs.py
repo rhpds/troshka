@@ -423,12 +423,25 @@ def dispatch_once():
 
     automatic = settings().get("enabled", False)
     with SessionLocal() as db:
-        candidates = [item for item in dispatch_candidates(db) if automatic or item[2]]
+        # Reconciles first, and never behind collection enumeration: one scope
+        # whose retained evidence no longer matches must not stop every other
+        # project's teardown from being dispatched (it did, by aborting this
+        # thread before dispatch_pending ran).
         pending = [
             (str(work.id), work.phase)
             for work in states(db)
             if work.phase != "finalized"
         ]
+        try:
+            candidates = [
+                item for item in dispatch_candidates(db) if automatic or item[2]
+            ]
+        except Exception:  # noqa: BLE001 - degrade, do not stop dispatch
+            logger.warning(
+                "cleanup scope enumeration unavailable; dispatching reconciles only",
+                exc_info=True,
+            )
+            candidates = []
     if not candidates and not pending:
         return 0
     redis = get_redis_raw()

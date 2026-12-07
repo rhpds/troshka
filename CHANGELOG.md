@@ -113,6 +113,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   fence likewise locks only the project being torn down and re-checks the
   retained owner/organization identity, instead of locking the owner and
   every organization row shared by all of that owner's projects.
+- The cleanup dispatcher now enqueues reconcile ticks before collection
+  enumeration and degrades instead of aborting when one scope's retained
+  evidence no longer matches. Previously a single inconsistent scope
+  crashed the dispatcher iteration before any tick was dispatched, so no
+  project could progress.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
