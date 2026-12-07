@@ -1183,13 +1183,35 @@ def guard_supported_cleanup(db, project):
         )
 
 
+def _lock_cleanup_project(db, project_id):
+    """Lock only this project; re-check the retained owner/organization identity.
+
+    ``lock_retained_project`` also locks the owner user row and every retained
+    organization row. Every project owned by the same user therefore serialized
+    on those shared rows, so one project's teardown blocked all the others.
+    Teardown only mutates this project's reservations; the identity re-check
+    below still aborts if the retained owner or organization changed.
+    """
+    from app.services.quota_locks import (
+        ScopeChanged,
+        _retained_project_identity,
+        lock_rows,
+    )
+
+    db.flush()
+    initial = _retained_project_identity(db, project_id)
+    lock_rows(db, project_ids=(project_id,))
+    if _retained_project_identity(db, project_id) != initial:
+        raise ScopeChanged(
+            "Retained accounting identity changed; rollback and retry cleanup"
+        )
+
+
 def fence(db, project_id):
     """Prevent every unclaimed/next provider dispatch before cleanup begins."""
     rows = db.query(QuotaReservation).filter_by(project_id=project_id).all()
     admission.lock_operations(db, [row.operation_id for row in rows])
-    from app.services.quota_locks import lock_retained_project
-
-    lock_retained_project(db, project_id)
+    _lock_cleanup_project(db, project_id)
     current = (
         db.query(QuotaReservation)
         .filter_by(project_id=project_id)

@@ -109,7 +109,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   single reporting-target row and its domain row `FOR UPDATE`, so one
   project's teardown serialized every other project on the domain. Cleanup
   now relies on its own row lock, the project fence, and the predecessor
-  re-check, and retries transiently if enrollment authority moved.
+  re-check, and retries transiently if enrollment authority moved. The quota
+  fence likewise locks only the project being torn down and re-checks the
+  retained owner/organization identity, instead of locking the owner and
+  every organization row shared by all of that owner's projects.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
