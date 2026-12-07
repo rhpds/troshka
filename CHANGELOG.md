@@ -138,6 +138,9 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   current custody receipt instead of blocking forever, but only when that
   receipt covers every claim the namespace still has. An enrolment-time or
   partial receipt still cannot authorise deletion.
+- Operator dispatch pauses now use a dedicated `native:quiesce:` key space
+  and are checked explicitly by the cleanup and collection dispatchers, so a
+  pause can no longer be mistaken for (or silently extend) normal backoff.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

@@ -455,6 +455,11 @@ def dispatch_once():
 
 
 def _dispatch_collection(redis, domain_id, project_id, cleanup):
+    from app.services.native_quiesce import collection_paused
+
+    # An operator pause is explicit and separate from the dispatch interval.
+    if collection_paused(redis, domain_id, project_id):
+        return 0
     key = _key(domain_id, project_id) + (":due:cleanup" if cleanup else ":due")
     jitter = int(hashlib.sha256(key.encode()).hexdigest()[:4], 16) % 11
     setting = "domain_interval_seconds" if project_id is None else "interval_seconds"

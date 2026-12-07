@@ -1521,11 +1521,15 @@ def dispatch_pending(redis, pending):
     broken cleanup cannot emit an unbounded failure stream.
     """
     from app.core.redis import enqueue_job
+    from app.services.native_quiesce import cleanup_paused
 
     count = 0
     for cleanup_id, phase in pending:
         key = "native:namespace-cleanup:" + cleanup_id
         if redis.get(key + ":executing") is not None:
+            continue
+        # An operator pause is explicit and separate from the backoff marker.
+        if cleanup_paused(redis, cleanup_id):
             continue
         transient = redis.get(_transient_key(cleanup_id)) is not None
         attempt = _attempt_state(redis, cleanup_id, phase)
