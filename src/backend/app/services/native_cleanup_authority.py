@@ -153,10 +153,7 @@ def _liabilities(receipt, root, debt):
 
 def lock(db, project, expected=None):
     """Target/domain precede canonical operation and project locks; no remote I/O."""
-    from app.models.kubevirt_storage import (
-        NativeCollectionDomain,
-        NativeReportingTarget,
-    )
+    from app.models.kubevirt_storage import NativeCollectionDomain
     from app.services import quota_cleanup
     from app.services.kubevirt_storage_enrollment import retained_enrollment
 
@@ -165,14 +162,17 @@ def lock(db, project, expected=None):
         return None
     authority, _ = selected
     if authority.domain_id is not None:
-        db.query(NativeReportingTarget).filter_by(
-            id=1
-        ).populate_existing().with_for_update().one()
+        # Do NOT take the single reporting-target row or the domain row FOR
+        # UPDATE here. Every enrolled project's tick calls this function, so a
+        # global lock made one project's delete serialize every other project
+        # on the domain (the observed lock convoy). Correctness does not need
+        # it: the cleanup row is locked by the caller, the project is fenced
+        # below, and the predecessor re-check detects any concurrent enrollment
+        # or authority change and retries as transient contention.
         domain = (
             db.query(NativeCollectionDomain)
             .filter_by(id=str(authority.domain_id))
             .populate_existing()
-            .with_for_update()
             .one()
         )
         origin.require(

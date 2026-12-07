@@ -105,6 +105,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   and digesting the entire retained cleanup history. That lookup is on the
   collector fleet-preflight and settled-key path and had grown to tens of
   seconds as history accumulated.
+- Project deletes are independent again. Every enrolled tick used to take the
+  single reporting-target row and its domain row `FOR UPDATE`, so one
+  project's teardown serialized every other project on the domain. Cleanup
+  now relies on its own row lock, the project fence, and the predecessor
+  re-check, and retries transiently if enrollment authority moved.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
