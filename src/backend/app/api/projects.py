@@ -7325,6 +7325,13 @@ def delete_project(
     from app.core.redis import mark_cancelled
     from app.services.quota_cleanup import guard_supported_cleanup, request_native
 
+    # A workload runner dies with the namespace; cancel its run explicitly so it
+    # finalizes as cancelled with its log tail instead of erroring on a pod that
+    # vanished.
+    from app.services.workloads.run_service import cancel_project_runs
+
+    cancel_project_runs(db, project_id)
+
     # Stop in-flight deploy/start/ops immediately, including native cleanup paths.
     mark_cancelled(project_id)
 

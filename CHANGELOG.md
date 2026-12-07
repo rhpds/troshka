@@ -130,6 +130,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   The cleanup authority identity still must match, but liabilities that were
   legitimately recomputed from the live namespace are logged and used
   instead of raising and dropping that project's storage scope.
+- A cleanup that loses a storage `resourceVersion` precondition now reports
+  the HTTP status and retries as transient contention. The origin inventory
+  client collapsed every non-2xx into "API unavailable", so a 409 raised
+  while deleting a project's own CRs read as a cluster outage and consumed
+  the exponential retry budget instead of re-listing on the next tick.
 - The operator preflight no longer demands SCC membership for helper service
   accounts in a draining namespace (terminating, or with no TroshkaProject),
   so a project mid-teardown cannot block an unrelated operator rollout. An
@@ -160,6 +165,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   custody gate landed, every such run failed immediately with "Native
   support body scope unavailable"; the validation message now also names
   the rejected object.
+- Deleting a project now cancels its active workload runs first. Their runner
+  pod dies with the namespace, so a run left running used to finalize as an
+  error on a pod that no longer existed; it now records `cancelled` with the
+  log tail it had collected, and the runner pod is removed explicitly.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 

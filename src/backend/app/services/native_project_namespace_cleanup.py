@@ -86,6 +86,9 @@ TRANSIENT_CONTENTION_TOKENS = (
     "Origin prepared project identity changed",
     "Cleanup storage scope predecessor changed",
     "Origin request not independently prepared",
+    # A DELETE whose resourceVersion precondition lost a race with the operator
+    # re-lists next tick; treat it as contention instead of burning backoff.
+    "Native origin inventory resource conflict",
     "lock timeout",
 )
 TRANSIENT_RETRY_SECONDS = 60

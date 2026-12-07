@@ -86,7 +86,17 @@ class InventoryClient:
             status, raw = self._mutation(method, url, options)
         if absent and status == 404:
             return None
-        origin.require(200 <= status < 300, "Native origin inventory API unavailable")
+        # A precondition conflict (for example a DELETE whose resourceVersion
+        # moved under the request) is a retryable read race, not an API outage.
+        # Keep the status visible so operators can tell the two apart.
+        origin.require(
+            status != 409,
+            f"Native origin inventory resource conflict (HTTP {status})",
+        )
+        origin.require(
+            200 <= status < 300,
+            f"Native origin inventory API unavailable (HTTP {status})",
+        )
         origin.require(
             len(raw) <= 4 * 1024 * 1024, "Native origin inventory response limit"
         )

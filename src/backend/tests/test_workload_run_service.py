@@ -801,3 +801,39 @@ def test_build_run_extra_vars_merges_and_requirements(monkeypatch):
     )
     assert ev["a"] == 1 and ev["b"] == 2
     assert ev["requirements_content"] == "reqs"
+
+
+def test_cancel_project_runs_cancels_only_active_runs(monkeypatch):
+    db = TestSession()
+    try:
+        project = _active_project(db, name="cancel-runs")
+        other = _active_project(db, name="cancel-runs-other")
+        cancelled = []
+        monkeypatch.setattr(
+            run_service,
+            "cancel_workload_run",
+            lambda _db, run: cancelled.append(run.status),
+        )
+        for status in ("pending", "running", "succeeded", "error", "cancelled"):
+            db.add(
+                WorkloadRun(
+                    project_id=project.id,
+                    kind="ad_hoc",
+                    role_fqcn="rhpds.demo_workloads.demo",
+                    status=status,
+                )
+            )
+        db.add(
+            WorkloadRun(
+                project_id=other.id,
+                kind="ad_hoc",
+                role_fqcn="rhpds.demo_workloads.demo",
+                status="running",
+            )
+        )
+        db.commit()
+
+        assert run_service.cancel_project_runs(db, project.id) == 2
+        assert sorted(cancelled) == ["pending", "running"]
+    finally:
+        db.close()
