@@ -237,7 +237,43 @@ def _locked(db, cleanup_id, previous=None):
     return project, work
 
 
+DEADLOCK_RETRIES = 3
+_DEADLOCK_SQLSTATES = frozenset({"40P01", "40001"})
+
+
 def request(db, project, mode):
+    """Create (or resume) the retained cleanup, retrying lock-order deadlocks.
+
+    Concurrent deletes owned by the same user take shared metering/owner locks
+    in different orders, so Postgres can pick one as the deadlock victim. That
+    aborted transaction used to surface as a 500 and the delete silently did
+    nothing. Retry the whole request on a fresh transaction instead.
+    """
+    from sqlalchemy.exc import OperationalError
+
+    project_id = str(project.id)
+    for attempt in range(DEADLOCK_RETRIES):
+        try:
+            return _request_once(db, project, mode)
+        except OperationalError as error:
+            sqlstate = getattr(getattr(error, "orig", None), "pgcode", None)
+            if sqlstate not in _DEADLOCK_SQLSTATES or attempt + 1 >= DEADLOCK_RETRIES:
+                raise
+            logger.warning(
+                "cleanup request %s hit %s; retrying transaction %d/%d",
+                project_id[:8],
+                sqlstate,
+                attempt + 1,
+                DEADLOCK_RETRIES,
+            )
+            db.rollback()
+            project = db.get(Project, project_id)
+            if project is None:
+                return None
+    return None
+
+
+def _request_once(db, project, mode):
     from app.core.redis import enqueue_job
 
     if quota_operations.select_adapter(db, project) != "kubevirt":

@@ -3087,3 +3087,77 @@ def test_settle_releases_the_row_before_delegating(monkeypatch):
 
     assert result is reclaimed
     assert events == ["commit", "release", "reclaim"]
+
+
+def _operational_error(pgcode):
+    from sqlalchemy.exc import OperationalError
+
+    orig = Exception("db error")
+    orig.pgcode = pgcode
+    return OperationalError("SELECT 1", {}, orig)
+
+
+def test_cleanup_request_retries_a_deadlock(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    calls = []
+
+    def once(db, project, mode):
+        calls.append(1)
+        if len(calls) == 1:
+            raise _operational_error("40P01")
+        return {"status": "cleanup_pending"}
+
+    class DB:
+        def __init__(self):
+            self.rollbacks = 0
+
+        def rollback(self):
+            self.rollbacks += 1
+
+        def get(self, model, project_id):
+            return SimpleNamespace(id=project_id)
+
+    monkeypatch.setattr(cleanup, "_request_once", once)
+    db = DB()
+
+    result = cleanup.request(db, SimpleNamespace(id="project"), "delete")
+
+    assert result == {"status": "cleanup_pending"}
+    assert db.rollbacks == 1
+    assert len(calls) == 2
+
+
+def test_cleanup_request_does_not_retry_other_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    from app.services import native_project_namespace_cleanup as cleanup
+
+    calls = []
+
+    def once(db, project, mode):
+        calls.append(1)
+        raise _operational_error(None)
+
+    class DB:
+        def __init__(self):
+            self.rollbacks = 0
+
+        def rollback(self):
+            self.rollbacks += 1
+
+        def get(self, model, project_id):
+            return SimpleNamespace(id=project_id)
+
+    monkeypatch.setattr(cleanup, "_request_once", once)
+    db = DB()
+
+    with pytest.raises(Exception):
+        cleanup.request(db, SimpleNamespace(id="project"), "delete")
+
+    assert len(calls) == 1
+    assert db.rollbacks == 0

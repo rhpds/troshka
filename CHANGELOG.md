@@ -129,6 +129,11 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 - A deploy failure now rolls back before recording the error, so an aborted
   transaction (for example a worker DB-pool timeout) can no longer replace
   the real cause with `InFailedSqlTransaction` in the project's error state.
+- Deleting several projects at once no longer fails silently with a 500.
+  Concurrent deletes owned by the same user take shared metering/owner
+  locks in different orders, so Postgres can pick one as the deadlock
+  victim; the cleanup request now rolls back and retries on 40P01/40001
+  instead of returning an error and leaving the project untouched.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
