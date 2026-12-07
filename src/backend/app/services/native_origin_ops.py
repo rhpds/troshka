@@ -91,7 +91,8 @@ def _validate_body(intent, body):
         and meta.get("namespace") == intent.namespace
         and meta.get("name") in {prefix, prefix + "-config"}
         and not meta.get("ownerReferences"),
-        "Native support body scope unavailable",
+        "Native support body scope unavailable "
+        f"({body.get('kind')} {meta.get('namespace')}/{meta.get('name')})",
     )
     if body["kind"] == "Pod":
         spec = body["spec"]

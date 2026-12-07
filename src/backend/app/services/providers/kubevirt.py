@@ -1164,6 +1164,18 @@ def create_ops_pod(provider, project_id: str, pod: dict, secret: dict) -> str:
         return _create_ops_pod_locked(provider, project_id, pod, secret)
 
 
+def create_transient_pod(provider, project_id: str, pod: dict, secret: dict) -> str:
+    """Create an unpaired, ephemeral Pod + Secret in the project namespace.
+
+    Workload runners are not the project's native support pair: they have their
+    own per-run lifecycle and the run service deletes them by name. Native
+    origin custody still requires the create to be serialized with cleanup, so
+    reuse the writer guard without registering an origin support operation.
+    """
+    with ops_writer_guard(project_id):
+        return _create_ops_pod_locked(provider, project_id, pod, secret)
+
+
 @contextmanager
 def ops_writer_guard(project_id):
     from app.core.database import SessionLocal

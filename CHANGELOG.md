@@ -158,6 +158,13 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   monitors are idempotent and re-attached on deploy-worker startup, so the
   idle gate ignores them (and reports what, if anything, is still blocking);
   cleanup ticks, collections and every other job still block promotion.
+- Workload runs launch their runner pod again on native-origin KubeVirt
+  projects. The runner is an ephemeral Pod + config Secret with its own
+  per-run lifecycle, so it is created through the cleanup writer guard
+  instead of the project's single native support pair. Since the native
+  custody gate landed, every such run failed immediately with "Native
+  support body scope unavailable"; the validation message now also names
+  the rejected object.
 - Deleting a project now cancels its active workload runs first. Their runner
   pod dies with the namespace, so a run left running used to finalize as an
   error on a pod that no longer existed; it now records `cancelled` with the

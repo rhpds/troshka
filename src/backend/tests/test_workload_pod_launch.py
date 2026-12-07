@@ -122,7 +122,12 @@ def test_launch_runner_pod_kubevirt(monkeypatch):
         pod_launch, "_provider_for_host", MagicMock(return_value=fake_provider)
     )
     with patch("app.services.providers.kubevirt._project_ns", fake_project_ns), patch(
-        "app.services.providers.kubevirt.create_ops_pod", fake_create
+        "app.services.providers.kubevirt.create_transient_pod", fake_create
+    ), patch(
+        "app.services.providers.kubevirt.create_ops_pod",
+        side_effect=AssertionError(
+            "a workload runner must not use the native support pair"
+        ),
     ), patch(
         "app.services.ocp.ops_pod_scaffold.build_ops_pod_kubevirt_manifests",
         fake_build_manifests,
@@ -361,3 +366,37 @@ def test_single_cluster_mint_waits_for_api_with_retries():
     wait = next(t for t in play["tasks"] if "Wait" in t.get("name", ""))
     assert wait.get("retries", 0) >= 10
     assert "until" in wait
+
+
+def test_create_transient_pod_skips_native_support_pair(monkeypatch):
+    """A workload runner is an ephemeral pod, not the project's support pair."""
+    from contextlib import contextmanager
+
+    from app.services import native_origin_ops
+    from app.services.providers import kubevirt
+
+    entries, created = [], []
+
+    @contextmanager
+    def guard(project_id):
+        entries.append(project_id)
+        yield
+
+    def unreachable(*_args, **_kwargs):
+        raise AssertionError("native support pair must not be used")
+
+    monkeypatch.setattr(kubevirt, "ops_writer_guard", guard)
+    monkeypatch.setattr(
+        kubevirt,
+        "_create_ops_pod_locked",
+        lambda provider, project_id, pod, secret: created.append(project_id) or "ns-x",
+    )
+    monkeypatch.setattr(native_origin_ops, "create_pair", unreachable)
+
+    result = kubevirt.create_transient_pod(
+        object(), "p12345678", {"kind": "Pod"}, {"kind": "Secret"}
+    )
+
+    assert result == "ns-x"
+    assert entries == ["p12345678"]
+    assert created == ["p12345678"]
