@@ -469,6 +469,32 @@ def cancel_workload_run(db, run: WorkloadRun) -> WorkloadRun:
     return run
 
 
+def cancel_project_runs(db, project_id: str) -> int:
+    """Cancel every non-terminal workload run attached to one project.
+
+    Project delete destroys the namespace and its runner pod. A run left
+    active would otherwise vanish under that pod and finalize as an error;
+    marking it cancelled first records the log tail it managed to collect.
+    """
+    from app.models.workload_run import WorkloadRun
+
+    runs = (
+        db.query(WorkloadRun)
+        .filter(
+            WorkloadRun.project_id == project_id,
+            WorkloadRun.status.in_(("pending", "queued", "running")),
+        )
+        .all()
+    )
+    for run in runs:
+        try:
+            cancel_workload_run(db, run)
+        except ValueError:
+            # A concurrent finalizer already made it terminal; nothing to do.
+            continue
+    return len(runs)
+
+
 def _destroy_runner_pod_best_effort(db, run: WorkloadRun) -> None:
     """Delete the KubeVirt/troshkad workload-runner for this project."""
     if not run.project_id:

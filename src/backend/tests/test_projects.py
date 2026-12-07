@@ -78,12 +78,37 @@ def test_update_project():
 
 
 def test_delete_project():
+    from app.models.workload_run import WorkloadRun
+
     create_resp = client.post(
         "/api/v1/projects", json={"name": "To Delete"}, headers=HEADERS
     )
     project_id = create_resp.json()["id"]
+
+    # A run left "running" would otherwise vanish with the namespace and
+    # finalize as an error on a pod that no longer exists.
+    db = TestSession()
+    try:
+        run = WorkloadRun(
+            project_id=project_id,
+            kind="ad_hoc",
+            role_fqcn="rhpds.demo_workloads.demo",
+            status="running",
+        )
+        db.add(run)
+        db.commit()
+        run_id = run.id
+    finally:
+        db.close()
+
     resp = client.delete(f"/api/v1/projects/{project_id}", headers=HEADERS)
     assert resp.status_code == 200
+
+    db = TestSession()
+    try:
+        assert db.get(WorkloadRun, run_id).status == "cancelled"
+    finally:
+        db.close()
 
     get_resp = client.get(f"/api/v1/projects/{project_id}", headers=HEADERS)
     assert get_resp.status_code == 404

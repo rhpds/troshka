@@ -153,6 +153,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   monitors are idempotent and re-attached on deploy-worker startup, so the
   idle gate ignores them (and reports what, if anything, is still blocking);
   cleanup ticks, collections and every other job still block promotion.
+- Deleting a project now cancels its active workload runs first. Their runner
+  pod dies with the namespace, so a run left running used to finalize as an
+  error on a pod that no longer existed; it now records `cancelled` with the
+  log tail it had collected, and the runner pod is removed explicitly.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
