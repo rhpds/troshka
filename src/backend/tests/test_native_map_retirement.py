@@ -247,7 +247,12 @@ def test_map_receipt_does_not_resolve_unrelated_active_cleanup(
     )
     original_states = cleanup.states
     monkeypatch.setattr(
-        cleanup, "states", lambda db, *args: [*original_states(db, *args), sibling]
+        cleanup,
+        "states",
+        lambda db, *args, **kwargs: [
+            *original_states(db, *args, **kwargs),
+            sibling,
+        ],
     )
 
     def active_authority(db, project):

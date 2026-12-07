@@ -147,10 +147,14 @@ def load(row):
     return ProjectNamespaceCleanup.model_validate(row.payload)
 
 
-def states(db, project_id=None):
+def states(db, project_id=None, cleanup_id=None):
     query = db.query(State)
     if project_id is not None:
         query = query.filter_by(project_id=str(project_id))
+    # A single-row lookup must not load and digest the whole retained history:
+    # that turned every settled-key check into a multi-second scan.
+    if cleanup_id is not None:
+        query = query.filter_by(id=str(cleanup_id))
     return [load(row) for row in query.populate_existing()]
 
 
@@ -1195,7 +1199,7 @@ def _ensure_teardown_coverage(db, api, work):
 
 def storage_scopes(db, domain_id=None, *, settled_only=False, cleanup_id=None):
     result = []
-    for work in states(db):
+    for work in states(db, cleanup_id=cleanup_id):
         if cleanup_id is not None and str(work.id) != str(cleanup_id):
             continue
         if settled_only and work.phase not in {"settled", "finalized"}:

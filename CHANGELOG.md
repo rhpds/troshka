@@ -101,6 +101,10 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 - Support obligations are re-derived from the ops ledger on every tick,
   even when the immutable inventory evidence already exists, so a closed
   exec or a vanished support target cannot leave a stale blocking debt.
+- Single-cleanup storage-scope lookups now filter in SQL instead of loading
+  and digesting the entire retained cleanup history. That lookup is on the
+  collector fleet-preflight and settled-key path and had grown to tens of
+  seconds as history accumulated.
 
 ## November 2026 — Groups, quotas, and native storage accounting
 
