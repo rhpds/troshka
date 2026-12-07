@@ -36,6 +36,14 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   pending PVC claims, so ephemeral vmedia CD-ROM claim lifecycles no longer block
   teardown forever. Adoption refuses live native-origin projects whose immutable
   intent records a different organization; finalize those projects first.
+- Project teardown now accepts a collector snapshot scoped to the project root
+  as storage coverage when the enrollment custody receipt cannot account for a
+  claim recreated later (a VM restart recreates its persistent-state PVC under
+  a new UID). The snapshot already carries each claim's resolved Ceph image id,
+  so teardown proceeds with real identities instead of a name-only target, and
+  the superseded claim's image stays an explicit absence obligation rather than
+  being orphaned in Ceph. Coverage still fails closed when any live claim is
+  missing from the snapshot.
 - Organization assignment now reports the actual accounting reason a transfer is
   blocked (for example, a user with live resources but no organization requires
   baseline reconciliation) and points to operator adoption of the existing work

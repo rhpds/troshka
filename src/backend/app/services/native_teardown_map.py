@@ -1,8 +1,13 @@
 """Seal a VM→PVC→RBD teardown map before namespace drain.
 
-Prefer retained custody liabilities. Otherwise inventory only the project
-namespace — never a domain-wide collector scan. When CSI journal resolve is
-unavailable, seal soft reclaim targets from PV volumeAttributes/handles.
+Prefer retained custody liabilities. When the receipt cannot account for every
+live claim (a VM restart recreates its persistent-state PVC under a new UID, and
+enrollment receipts are enrollment-time snapshots), fall back to the latest
+accepted collector snapshot scoped to this project root. That snapshot already
+carries the resolved ``image_key`` for each claim, so coverage is real identities
+rather than name-only targets. Only then inventory the project namespace —
+never a domain-wide collector scan. When CSI journal resolve is unavailable,
+seal soft reclaim targets from PV volumeAttributes/handles.
 """
 
 from app.schemas.kubevirt_storage import VolumeBinding
@@ -15,6 +20,10 @@ from app.services.kubevirt_storage_inventory import BindingError, _pvc_binding
 _SOFT_COVERAGE = frozenset(
     {"storage_coverage_unavailable", "storage_coverage_incomplete"}
 )
+
+# Accepted snapshots are append-only; a handful of recent reports is enough to
+# find one that still covers the live claim set after a VM recreation.
+_SNAPSHOT_SCAN_LIMIT = 5
 
 
 def map_sealed(work):
@@ -79,14 +88,20 @@ def _soft_target(pv):
 
 
 def _live_bindings(api, work):
-    """PVC→ImageKey bindings when api.resolve_csi is available."""
+    """PVC→ImageKey bindings when api.resolve_csi is available.
+
+    Returns ``(bindings, debts, soft, covered)`` where ``covered`` names the
+    claims this observation resolved (a binding, or a name-based target), so a
+    retained ``unresolved_pvc`` debt for them can be retired as stale evidence.
+    """
     if not hasattr(api, "resolve_csi"):
-        return [], [], []
+        return [], [], [], set()
     namespace = work.authority.namespace
     root = _root_for(work)
     pvs = _pv_index(api)
-    bindings, debts, soft = [], [], []
+    bindings, debts, soft, covered = [], [], [], set()
     for pvc in api.rows("PersistentVolumeClaim", namespace):
+        uid = pvc["metadata"]["uid"]
         try:
             fields, size = _pvc_binding(api, pvc, pvs, namespace)
             owners = [
@@ -100,37 +115,47 @@ def _live_bindings(api, work):
                     owner_reference_uids=owners,
                 )
             )
+            covered.add(uid)
         except BindingError as error:
             volume = (pvc.get("spec") or {}).get("volumeName")
             target = _soft_target(pvs.get(volume or "", {}))
             if target:
                 soft.append(target)
+                covered.add(uid)
             else:
-                debts.append(f"pending_pvc:{pvc['metadata']['uid']}:{error.args[0]}")
+                debts.append(f"pending_pvc:{uid}:{error.args[0]}")
         except (ValueError, KeyError, TypeError, AttributeError):
             volume = (pvc.get("spec") or {}).get("volumeName")
             target = _soft_target(pvs.get(volume or "", {}))
             if target:
                 soft.append(target)
+                covered.add(uid)
             else:
-                debts.append(f"pending_pvc:{pvc['metadata']['uid']}:unresolved")
-    return bindings, debts, soft
+                debts.append(f"pending_pvc:{uid}:unresolved")
+    return bindings, debts, soft, covered
 
 
 def _soft_only(api, work):
-    """When resolve_csi is unavailable, seal name-based reclaim targets."""
+    """When resolve_csi is unavailable, seal name-based reclaim targets.
+
+    ``covered`` mirrors ``_live_bindings``: only claims with a name target are
+    accounted for. An unbound claim has no backend image yet, so it neither
+    clears a retained debt nor records one.
+    """
     namespace = work.authority.namespace
     pvs = _pv_index(api)
-    soft, debts = [], []
+    soft, debts, covered = [], [], set()
     try:
         pvcs = api.rows("PersistentVolumeClaim", namespace)
     except Exception:
         pvcs = []
     for pvc in pvcs:
+        uid = pvc["metadata"]["uid"]
         volume = (pvc.get("spec") or {}).get("volumeName")
         target = _soft_target(pvs.get(volume or "", {})) if volume else None
         if target:
             soft.append(target)
+            covered.add(uid)
             continue
         if not pvs:
             # Namespace client has no PV inventory; CSI reclaim follows NS delete.
@@ -138,12 +163,65 @@ def _soft_only(api, work):
         if not volume:
             # Still unbound: NS delete cannot orphan a backend image yet.
             continue
-        debts.append(f"pending_pvc:{pvc['metadata']['uid']}:unresolved")
-    return soft, debts
+        debts.append(f"pending_pvc:{uid}:unresolved")
+    return soft, debts, covered
 
 
 def _clear_soft(unresolved):
     return [d for d in unresolved if d not in _SOFT_COVERAGE]
+
+
+def _retained(work, live_pvcs, covered):
+    """Retained hard debts that the fresh observation has not explained.
+
+    ``unresolved_pvc:<uid>`` means "this claim could not be mapped to a backend
+    image" when it was recorded. A newer observation that maps the claim (a
+    resolved binding, or a name-based target) or finds it gone is better
+    evidence; keeping the debt then wedges teardown forever on a claim that is
+    already accounted for — exactly what a VM restart that recreates its
+    persistent-state PVC under a new UID produces. An unreadable claim list
+    also fails closed.
+    """
+    kept = []
+    for debt in work.liabilities.unresolved:
+        if debt in _SOFT_COVERAGE or debt.startswith("pending_pvc:"):
+            continue
+        if debt.startswith("unresolved_pvc:"):
+            uid = debt.split(":", 1)[1]
+            if uid in covered:
+                continue
+            if live_pvcs is not None and uid not in live_pvcs:
+                continue
+        kept.append(debt)
+    return kept
+
+
+def _liabilities_from_bindings(work, bindings, unresolved):
+    """Rebuild liabilities from observed bindings, keeping retained snapshot facts.
+
+    Mirror ``native_cleanup_authority._liabilities``: ancestry intermediates and
+    snapshot/restore images are private reclaim obligations too. Dropping them
+    here would let a namespace teardown finish without proving their absence.
+    """
+    retained = work.liabilities
+    private = {b.image_key for b in bindings}
+    private |= {a.intermediate for a in retained.ancestry}
+    private |= {p.image for p in retained.snapshots}
+    private |= {p.binding.image_key for p in retained.snapshot_restores}
+    shared = {a.source.image_key for a in retained.ancestry}
+    shared |= set(retained.shared_images)
+    return StorageLiabilities(
+        bindings=list(bindings),
+        ancestry=list(retained.ancestry),
+        private_images=sorted(private - shared, key=lambda k: k.model_dump_json()),
+        shared_images=sorted(shared, key=lambda k: k.model_dump_json()),
+        unresolved=sorted(unresolved),
+        producers=list(retained.producers),
+        snapshots=list(retained.snapshots),
+        snapshot_restores=list(retained.snapshot_restores),
+        snapshot_retirements=list(retained.snapshot_retirements),
+        support_boundaries=list(retained.support_boundaries),
+    )
 
 
 def _from_authority(db, api, work):
@@ -182,6 +260,71 @@ def _from_authority(db, api, work):
     return liabilities
 
 
+def _same_root(row_root, root):
+    """Identity, not name: namespace UID and project id must both match."""
+    return (
+        isinstance(row_root, dict)
+        and str(row_root.get("project_id")) == str(root.project_id)
+        and row_root.get("cluster_key") == root.cluster_key
+        and row_root.get("namespace") == root.namespace
+        and row_root.get("namespace_uid") == root.namespace_uid
+    )
+
+
+def _from_snapshot(db, work, live_pvcs):
+    """Cleanup-scoped bindings from the latest accepted collector snapshot.
+
+    Custody receipts are enrolment-level. A claim recreated after enrolment —
+    a VM restart recreating its persistent-state PVC under a new UID — can never
+    appear in one, so ``_from_authority`` is right to refuse it and every tick
+    then blocks on coverage the receipts structurally cannot provide.
+
+    The collector's accepted snapshot is a raw scan of the same namespace and
+    already carries the resolved ``image_key`` per claim, so it can account for
+    the replacement without a second domain-wide resolve. Only a report the
+    collector scoped to *this* project counts (``project_scope`` is set by the
+    cleanup-priority request); a domain-wide or enrolment report is not evidence
+    that this teardown's claims were observed on purpose. Accept one only when
+    every live claim is present, the same fail-closed rule the receipt path
+    uses; missing or unreadable evidence simply falls through to the live scan.
+    """
+    from app.models.kubevirt_storage import NativeStorageSnapshot
+
+    selected = work.authority
+    if selected.domain_id is None or not live_pvcs or not hasattr(db, "query"):
+        return None
+    root = _root_for(work)
+    try:
+        reports = (
+            db.query(NativeStorageSnapshot)
+            .filter_by(domain_id=str(selected.domain_id), accepted=True)
+            .order_by(NativeStorageSnapshot.started_at.desc())
+            .limit(_SNAPSHOT_SCAN_LIMIT)
+            .all()
+        )
+    except Exception:  # noqa: BLE001 - unreadable evidence is not coverage
+        return None
+    for report in reports:
+        payload = report.payload or {}
+        if str(payload.get("project_scope")) != str(selected.project_id):
+            continue
+        rows = payload.get("retained_bindings") or payload.get("volume_bindings") or []
+        matched = [row for row in rows if _same_root(row.get("root"), root)]
+        if not matched:
+            continue
+        try:
+            bindings = [VolumeBinding.model_validate(row) for row in matched]
+        except Exception:  # noqa: BLE001 - a malformed snapshot must not authorise
+            continue
+        covered = {binding.pvc_uid for binding in bindings}
+        if not live_pvcs <= covered:
+            continue
+        return _liabilities_from_bindings(
+            work, bindings, _retained(work, live_pvcs, covered)
+        )
+    return None
+
+
 def _from_custody(work):
     liabilities = work.liabilities
     if not liabilities.bindings and not liabilities.private_images:
@@ -203,39 +346,15 @@ def _live_pvc_uids(api, namespace):
 
 
 def _from_live(api, work):
-    bindings, debts, soft = _live_bindings(api, work)
+    bindings, debts, soft, covered = _live_bindings(api, work)
     if not hasattr(api, "resolve_csi"):
-        soft, debts = _soft_only(api, work)
+        soft, debts, covered = _soft_only(api, work)
         bindings = []
-    private = {b.image_key for b in bindings}
-    shared = set(work.liabilities.shared_images)
-    private -= shared
-    # A retained debt for a claim that no longer exists is stale evidence, not
-    # a live blocker: the live namespace was just re-observed. Keep the debt
-    # only while the claim is still present (or when the list is unavailable).
     live_pvcs = _live_pvc_uids(api, work.authority.namespace)
-    kept = [
-        d
-        for d in work.liabilities.unresolved
-        if d not in _SOFT_COVERAGE
-        and not d.startswith("pending_pvc:")
-        and (
-            not d.startswith("unresolved_pvc:")
-            or live_pvcs is None
-            or d.split(":", 1)[1] in live_pvcs
-        )
-    ]
-    liabilities = StorageLiabilities(
-        bindings=bindings,
-        ancestry=list(work.liabilities.ancestry),
-        private_images=sorted(private, key=lambda k: k.model_dump_json()),
-        shared_images=sorted(shared, key=lambda k: k.model_dump_json()),
-        unresolved=sorted(set(kept) | set(debts)),
-        producers=list(work.liabilities.producers),
-        snapshots=list(work.liabilities.snapshots),
-        snapshot_restores=list(work.liabilities.snapshot_restores),
-        snapshot_retirements=list(work.liabilities.snapshot_retirements),
-        support_boundaries=list(work.liabilities.support_boundaries),
+    liabilities = _liabilities_from_bindings(
+        work,
+        bindings,
+        set(_retained(work, live_pvcs, covered)) | set(debts),
     )
     return liabilities, soft
 
@@ -259,6 +378,16 @@ def seal(db, api, work):
     source = "custody"
     if liabilities is None and stale_claims:
         liabilities = _from_authority(db, api, work)
+        if liabilities is not None and hard_debts(liabilities):
+            liabilities = None
+    if liabilities is None and stale_claims:
+        # Receipts are enrolment-level and cannot cover a claim recreated after
+        # enrolment. The collector's accepted snapshot can, with real image ids.
+        liabilities = _from_snapshot(
+            db, work, _live_pvc_uids(api, work.authority.namespace)
+        )
+        if liabilities is not None:
+            source = "collector-snapshot"
         if liabilities is not None and hard_debts(liabilities):
             liabilities = None
     if liabilities is None:

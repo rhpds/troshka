@@ -328,3 +328,230 @@ def test_stale_unresolved_pvc_uses_the_current_receipt(monkeypatch):
 
     assert sealed.liabilities.unresolved == []
     assert sealed.liabilities.bindings == [binding]
+
+
+def _binding(root, pvc_uid, image_id):
+    return VolumeBinding(
+        root=root,
+        pvc_uid=pvc_uid,
+        pv_uid="pv-" + pvc_uid,
+        csi_driver="openshift-storage.rbd.csi.ceph.com",
+        volume_handle="0001-0011-pool-" + pvc_uid,
+        image_key=ImageKey(
+            ceph_fsid="fsid", pool_id=4, rbd_namespace="", image_id=image_id
+        ),
+    )
+
+
+class _Query:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def filter_by(self, **kwargs):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def limit(self, count):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _SnapshotDB:
+    """Minimal query surface used by ``_from_snapshot``."""
+
+    def __init__(self, reports):
+        self.reports = reports
+
+    def query(self, model):
+        return _Query(self.reports)
+
+    def get(self, model, key):
+        return SimpleNamespace(id=key)
+
+
+def _snapshot(domain_id, bindings, project_scope=None):
+    return SimpleNamespace(
+        domain_id=domain_id,
+        accepted=True,
+        payload=dict(
+            project_scope=str(project_scope) if project_scope is not None else None,
+            retained_bindings=[b.model_dump(mode="json") for b in bindings],
+        ),
+    )
+
+
+def test_seal_uses_the_accepted_snapshot_for_a_replaced_claim(monkeypatch):
+    root = ProjectRoot(
+        project_id=uuid4(),
+        cluster_key="c",
+        namespace="ns",
+        namespace_uid="u",
+        project_cr_uid="r",
+    )
+    old = _binding(root, "old", "csi-vol-old")
+    new = _binding(root, "new", "csi-vol-new")
+    work = _work(
+        StorageLiabilities(
+            bindings=[old],
+            private_images=[old.image_key],
+            unresolved=["storage_coverage_incomplete", "unresolved_pvc:new"],
+        ),
+        root=root,
+    )
+    db = _SnapshotDB(
+        [_snapshot(work.authority.domain_id, [old, new], work.authority.project_id)]
+    )
+    evidence = []
+    monkeypatch.setattr(teardown, "_from_authority", lambda *a: None)
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda db, current, phase, payload: evidence.append(payload),
+    )
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [{"metadata": {"uid": "new"}}]
+            return []
+
+    sealed = teardown.seal(db, API(), work)
+
+    assert {b.pvc_uid for b in sealed.liabilities.bindings} == {"old", "new"}
+    # The replaced claim is covered, and the superseded claim's image stays a
+    # private absence obligation instead of silently dropping out of the map.
+    assert {k.image_id for k in sealed.liabilities.private_images} == {
+        "csi-vol-old",
+        "csi-vol-new",
+    }
+    assert sealed.liabilities.unresolved == []
+    assert evidence[0]["source"] == "collector-snapshot"
+    assert teardown.map_sealed(sealed)
+
+
+def test_snapshot_without_full_live_coverage_cannot_seal(monkeypatch):
+    import pytest
+
+    from app.schemas.quota import AccountingUnavailable
+
+    root = ProjectRoot(
+        project_id=uuid4(),
+        cluster_key="c",
+        namespace="ns",
+        namespace_uid="u",
+        project_cr_uid="r",
+    )
+    old = _binding(root, "old", "csi-vol-old")
+    work = _work(
+        StorageLiabilities(
+            bindings=[old],
+            private_images=[old.image_key],
+            unresolved=["unresolved_pvc:new"],
+        ),
+        root=root,
+    )
+    db = _SnapshotDB(
+        [_snapshot(work.authority.domain_id, [old], work.authority.project_id)]
+    )
+    monkeypatch.setattr(teardown, "_from_authority", lambda *a: None)
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [{"metadata": {"uid": "new"}}]
+            return []
+
+    with pytest.raises(AccountingUnavailable, match="Verified storage coverage"):
+        teardown.seal(db, API(), work)
+
+
+def test_live_scan_retires_unresolved_pvc_debt_with_a_name_target(monkeypatch):
+    work = _work(StorageLiabilities(unresolved=["unresolved_pvc:live"]))
+    evidence = []
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda db, current, phase, payload: evidence.append(payload),
+    )
+
+    pv = {
+        "metadata": {"name": "pv-live"},
+        "spec": {
+            "csi": {
+                "driver": "openshift-storage.rbd.csi.ceph.com",
+                "volumeHandle": "0001-0011-pool-handle",
+                "volumeAttributes": {"imageName": "csi-vol-live", "pool": "ceph"},
+            }
+        },
+    }
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [
+                    {"metadata": {"uid": "live"}, "spec": {"volumeName": "pv-live"}}
+                ]
+            if kind == "PersistentVolume":
+                return [pv]
+            return []
+
+    sealed = teardown.seal(SimpleNamespace(), API(), work)
+
+    assert sealed.liabilities.unresolved == []
+    assert evidence[0]["source"] == "live-namespace"
+    assert evidence[0]["reclaim_targets"][0]["image"] == "csi-vol-live"
+
+
+def test_domain_wide_snapshot_is_not_cleanup_scoped_coverage(monkeypatch):
+    import pytest
+
+    from app.schemas.quota import AccountingUnavailable
+
+    root = ProjectRoot(
+        project_id=uuid4(),
+        cluster_key="c",
+        namespace="ns",
+        namespace_uid="u",
+        project_cr_uid="r",
+    )
+    live = _binding(root, "new", "csi-vol-new")
+    work = _work(StorageLiabilities(unresolved=["unresolved_pvc:new"]), root=root)
+    # Same binding, but the collector scanned the whole domain: nothing here
+    # proves this teardown's claims were the subject of the scan.
+    db = _SnapshotDB([_snapshot(work.authority.domain_id, [live])])
+    monkeypatch.setattr(teardown, "_from_authority", lambda *a: None)
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._save",
+        lambda db, current, **updates: current.model_copy(update=updates),
+    )
+    monkeypatch.setattr(
+        "app.services.native_project_namespace_cleanup._evidence",
+        lambda *a, **k: None,
+    )
+
+    class API:
+        def rows(self, kind, namespace):
+            if kind == "PersistentVolumeClaim":
+                return [{"metadata": {"uid": "new"}}]
+            return []
+
+    with pytest.raises(AccountingUnavailable, match="Verified storage coverage"):
+        teardown.seal(db, API(), work)
