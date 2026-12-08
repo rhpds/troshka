@@ -34,6 +34,22 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   VMs stayed `Reconfiguring`. The exact command-record shape (immutable,
   request label, one command key, owning root) is now accepted as retained
   custody for both cleanup admission and the inventory walk.
+- Stopping a project now stands its OpenShift monitors down. A stopped project
+  is no longer re-attached by the install-monitor resume scan, and the
+  install-log, bastion-SSH and `oc` health loops re-check project state each
+  iteration, so a powered-off cluster is not polled (and can no longer emit
+  error or timeout status) until the project is started again. An interrupted
+  install is left at "monitoring" and self-heals on the next start; stopping
+  does not cancel or destroy the ops pod.
+- Hand-run OCP installs are now a first-class mode. Setting
+  `install_via: manual` (wizard: "Manual (hand-run)") tells Troshka that the
+  operator is driving the install: the deploy no longer arms an install monitor,
+  the resume scan clears stale `monitoring`/`error` state instead of
+  re-attaching, and the cluster log panel shows a neutral MANUAL badge with no
+  progress ladder, no restart button and no "No install log yet" error. `pod`
+  and `bastion` installs keep their monitored progress, and `bastion` remains
+  fully automatic. Previously a healthy hand-built cluster was flipped to
+  `ocp_status=error` once the monitor found nothing to poll.
 - Operators can now adopt one unassigned owner's existing work into their
   employer organization without deleting or redeploying projects. The new
   `scripts/adopt_unassigned_work.py` dry-runs an inventory digest, requires a

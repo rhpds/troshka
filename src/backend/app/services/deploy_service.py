@@ -2473,6 +2473,13 @@ def _should_use_ops_pod(topology) -> bool:
     return ocp_install_via(topology) == "pod"
 
 
+def _is_manual_install(topology: dict) -> bool:
+    """Hand-run install (``install_via=manual``): never attach an OCP monitor."""
+    from app.services.template_loader import is_manual_install
+
+    return is_manual_install(topology)
+
+
 def _ops_pod_workdir_lines(clusters, workdir) -> list[str]:
     """Bash ``mkdir -p`` lines ensuring the per-cluster workdirs exist.
 
@@ -5886,6 +5893,41 @@ def _ops_pod_on_install_done(
     return progress["overall"]
 
 
+# States in which a project's VMs are off (or going off). OCP monitors stand
+# down for these; transient deploy states (``deploying``/``starting``/
+# ``reconfiguring``) are NOT included because the install monitor is enqueued at
+# the tail of a deploy, before ``state`` flips to ``active``.
+_OCP_MONITOR_OFF_STATES = frozenset(
+    {"stopped", "stopping", "deleting", "deleted", "cleanup_pending"}
+)
+
+
+def _monitor_owner_off(project_id: str) -> bool:
+    """True when the owning project exists and its compute is off.
+
+    Long-lived OCP monitors (install-log tailers and post-install health probes)
+    must stand down once the user stops or deletes the project: the cluster VMs
+    are powered off, so continued polling can only produce connection errors and
+    stale progress. A *missing* row is treated as "not off" so a transient or
+    absent read can never silently abandon a live monitor — destroy/undeploy
+    paths cancel explicitly via :func:`_is_deploy_cancelled` and the dead-pod
+    guards, and any genuinely stranded install is re-attached by the periodic
+    active-project scan once it is started again.
+    """
+    from app.core.database import SessionLocal
+    from app.models.project import Project
+
+    db = SessionLocal()
+    try:
+        state = db.query(Project.state).filter(Project.id == project_id).scalar()
+    except Exception:
+        logger.exception("OCP monitor %s: project state check failed", project_id[:8])
+        return False
+    finally:
+        db.close()
+    return state in _OCP_MONITOR_OFF_STATES
+
+
 def _ops_pod_monitor_sleep(project_id: str, poll_interval: int) -> str | None:
     """Sleep up to poll_interval seconds; return 'superseded' if exit requested."""
     import time as _t
@@ -5928,7 +5970,10 @@ def _ops_pod_monitor_timeout(
 def _ops_pod_monitor_precheck(
     project_id: str, host, cluster_keys: list[str], elapsed_base: float
 ) -> str | None:
-    """Handle supersede/cancel/heal before a monitor poll. Return status or None.
+    """Handle supersede/stop/cancel/heal before a monitor poll.
+
+    Returns a terminal status (``superseded``/``stopped``/``cancelled``/failed),
+    ``"reschedule"`` when the pod was rescheduled, or None to keep polling.
 
     Special return ``"reschedule"`` means the pod was rescheduled — caller should
     reset the dead-poll counter and continue.
@@ -5939,6 +5984,16 @@ def _ops_pod_monitor_precheck(
         _clear_ops_monitor_exit_request(project_id)
         _release_ops_monitor_lock(project_id)
         return "superseded"
+    if _monitor_owner_off(project_id):
+        # Stand down without halting the ops pod: stopping a project is not a
+        # cancel. ``ocp_status`` stays "monitoring" and the next start re-runs
+        # the active-project scan, which re-attaches this idempotent monitor.
+        logger.info(
+            "Ops pod monitor %s: project no longer active — standing down",
+            project_id[:8],
+        )
+        _release_ops_monitor_lock(project_id)
+        return "stopped"
     if _is_deploy_cancelled(project_id):
         _cancel_ops_pod_install(host, project_id, cluster_keys)
         _release_ops_monitor_lock(project_id)
@@ -5957,6 +6012,36 @@ def _ops_pod_monitor_precheck(
     return None
 
 
+def _project_install_is_manual(project_id: str) -> bool:
+    """True when this project's OCP install is hand-run (``install_via=manual``).
+
+    Manual installs have neither an ops pod nor a bastion-driven install.log, so
+    an attached monitor can only observe nothing and eventually mark the project
+    ``error`` while the cluster is installing fine by hand. Conservative on read
+    failure: returning False keeps a real install monitored.
+    """
+    from app.core.database import SessionLocal
+    from app.models.project import Project
+    from app.services.template_loader import is_manual_install
+
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(Project.deployed_topology, Project.topology)
+            .filter(Project.id == project_id)
+            .first()
+        )
+    except Exception:
+        logger.exception("OCP monitor %s: install_via check failed", project_id[:8])
+        return False
+    finally:
+        db.close()
+    if row is None:
+        return False
+    deployed, topo = row
+    return is_manual_install(deployed or topo or {})
+
+
 def _monitor_ops_pod_install(
     project_id: str,
     host,
@@ -5969,14 +6054,24 @@ def _monitor_ops_pod_install(
     """[LIVE-ENV loop] Poll per-cluster install.log and stream install progress.
 
     Loops until every cluster reaches a terminal phase (``complete``/``failed``),
-    the project is cancelled, or ``timeout`` elapses. Each iteration reads the
-    live logs, maps them to phases via :func:`ops_pod_install_progress`, and
-    publishes the aggregate + per-cluster status. On cancellation it destroys the
-    ops pod (via :func:`_cancel_ops_pod_install`, which actually halts the in-pod
-    install) and marks the status cancelled. Returns the terminal overall phase
-    (``complete``/``failed``/``cancelled``/``timeout``).
+    the project is cancelled, the project leaves ``active`` (stopped/paused/
+    deleted), or ``timeout`` elapses. Each iteration reads the live logs, maps
+    them to phases via :func:`ops_pod_install_progress`, and publishes the
+    aggregate + per-cluster status. On cancellation it destroys the ops pod (via
+    :func:`_cancel_ops_pod_install`, which actually halts the in-pod install) and
+    marks the status cancelled; on a project stop it merely stands down and
+    leaves the status for the next start to re-attach. Returns the terminal
+    overall phase (``complete``/``failed``/``cancelled``/``stopped``/``timeout``).
     """
     import time as _t
+
+    if _project_install_is_manual(project_id):
+        logger.info(
+            "OCP monitor %s: install_via=manual — not monitoring",
+            project_id[:8],
+        )
+        _release_ops_monitor_lock(project_id)
+        return "stopped"
 
     from app.services.ocp.ops_pod_install import (
         _cluster_key as _ops_cluster_key,
@@ -6197,7 +6292,7 @@ def _resume_one_ops_pod_monitor(db, p) -> None:
 
 
 def resume_ops_pod_monitors() -> None:
-    """[worker startup] Re-attach install monitors for stranded pod installs.
+    """[worker startup + periodic scan] Re-attach stranded pod install monitors.
 
     Covers two cases: a project stuck at ocp_status='monitoring' (a prior worker
     died mid-install, leaving no finalize/harvest/reap), and a project stuck at
@@ -6207,20 +6302,45 @@ def resume_ops_pod_monitors() -> None:
     actually starts each monitor even with several worker processes. The monitor
     is idempotent: it re-reads the log and, if the install already completed (the
     ops pod holds after success), finalizes to ready, harvests creds, and reaps.
+
+    Only ``active`` projects are resumed. A stopped project stands its monitor
+    down (:func:`_monitor_owner_off`) and is intentionally left at
+    ``ocp_status='monitoring'``; starting it again makes it eligible here, so a
+    worker death during that window still self-heals instead of stranding it.
     """
     from app.core.database import SessionLocal
     from app.models.project import Project
+    from app.services.template_loader import is_manual_install
 
     db = SessionLocal()
     try:
         stuck = (
             db.query(Project)
             .filter(Project.ocp_status.in_(["monitoring", "error"]))
-            .filter(Project.state.in_(["active", "stopped"]))
+            .filter(Project.state == "active")
             .all()
         )
         for p in stuck:
+            # Only ops-pod installs are monitored. A bastion (manual) install has
+            # no ops pod to read, so a monitor re-attached here can only poll
+            # nothing and eventually flip the project to ``error`` even though
+            # the cluster is installing fine by hand. Clear that stale state and
+            # leave the project alone.
+            topo = p.deployed_topology or p.topology or {}
+            if is_manual_install(topo):
+                if p.ocp_status is not None:
+                    logger.info(
+                        "OCP monitor %s: clearing status %s (install_via=manual)",
+                        p.id[:8],
+                        p.ocp_status,
+                    )
+                p.ocp_status = None
+                p.ocp_status_detail = None
+                p.ocp_install_elapsed = None
+                p.ocp_monitor_started_at = None
+                continue
             _resume_one_ops_pod_monitor(db, p)
+        db.commit()
     except Exception:
         logger.exception("resume_ops_pod_monitors failed")
     finally:
@@ -7434,7 +7554,7 @@ def _finalize_kubevirt_deploy(project_id, project, topology, db, host=None):
     project.deployed_topology = clean_topo
     project.topology = clean_topo
     project.deploy_error = None
-    if _has_ocp_monitor(topology):
+    if _has_ocp_monitor(topology) and not _is_manual_install(topology):
         project.ocp_status = "monitoring"
         project.ocp_status_detail = None
         project.ocp_install_elapsed = None
@@ -11899,13 +12019,22 @@ def _approve_csrs_if_due(approve_fn, push_fn, last_check, interval=30):
     return now
 
 
-def _ocp_vm_wait_for_operators(oc_fn, approve_fn, push_fn, deadline):
-    """Wait for cluster operators to become available, approving CSRs along the way."""
+def _ocp_vm_wait_for_operators(
+    oc_fn, approve_fn, push_fn, deadline, *, should_abort=None
+):
+    """Wait for cluster operators to become available, approving CSRs along the way.
+
+    Returns True when every operator is available, False on deadline/abort.
+    ``should_abort`` is polled each iteration so a project stop mid-wait stops
+    the ``oc`` traffic immediately instead of running to the deadline.
+    """
     import time as _t
 
     push_fn("operators", "waiting for cluster operators")
     last_csr_check_ops = 0.0
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         last_csr_check_ops = _approve_csrs_if_due(
             approve_fn, push_fn, last_csr_check_ops
         )
@@ -11919,20 +12048,28 @@ def _ocp_vm_wait_for_operators(oc_fn, approve_fn, push_fn, deadline):
                     items,
                 )
                 if available_count >= total:
-                    break
+                    return True
         else:
             push_fn("operators", _MSG_WAITING_API)
         _t.sleep(10)
+    return False
 
 
-def _ocp_vm_poll_with_csrs(oc_fn, approve_fn, push_fn, deadline):
-    """Poll for nodes Ready + operators available, approving CSRs along the way."""
+def _ocp_vm_poll_with_csrs(oc_fn, approve_fn, push_fn, deadline, *, should_abort=None):
+    """Poll for nodes Ready + operators available, approving CSRs along the way.
+
+    Returns False when ``should_abort`` fires (project left ``active``), True
+    otherwise. An abort returns before the operator phase so no further ``oc``
+    commands run against a powered-off cluster.
+    """
     import time as _t
 
     # Wait for nodes Ready
     push_fn("nodes", "waiting for nodes to be Ready")
     last_csr_check = 0.0
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         last_csr_check = _approve_csrs_if_due(approve_fn, push_fn, last_csr_check)
         result = oc_fn(_CMD_GET_NODES, timeout=10)
         if not _is_api_error(result):
@@ -11946,7 +12083,12 @@ def _ocp_vm_poll_with_csrs(oc_fn, approve_fn, push_fn, deadline):
         _t.sleep(5)
 
     # Wait for cluster operators
-    _ocp_vm_wait_for_operators(oc_fn, approve_fn, push_fn, deadline)
+    if should_abort and should_abort():
+        return False
+    _ocp_vm_wait_for_operators(
+        oc_fn, approve_fn, push_fn, deadline, should_abort=should_abort
+    )
+    return not (should_abort and should_abort())
 
 
 def _check_vm_route_http(oc_fn, route_prefix):
@@ -11994,13 +12136,20 @@ def _check_vm_console_and_oauth(oc_fn, push_fn, _t):
     return True
 
 
-def _ocp_vm_wait_for_console(oc_fn, approve_fn, push_fn, deadline):
-    """Wait for console and OAuth routes to respond."""
+def _ocp_vm_wait_for_console(
+    oc_fn, approve_fn, push_fn, deadline, *, should_abort=None
+):
+    """Wait for console and OAuth routes to respond.
+
+    Returns True once both routes answer, False on deadline/abort.
+    """
     import time as _t
 
     push_fn("console", _MSG_WAITING_CONSOLE)
     last_csr_check_console = 0.0
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         last_csr_check_console = _approve_csrs_if_due(
             approve_fn, push_fn, last_csr_check_console
         )
@@ -12010,10 +12159,11 @@ def _ocp_vm_wait_for_console(oc_fn, approve_fn, push_fn, deadline):
             co_available = parts[2] == "True" if len(parts) >= 4 else False
             if co_available:
                 if _check_vm_console_and_oauth(oc_fn, push_fn, _t):
-                    return
+                    return True
                 continue
         push_fn("console", _MSG_WAITING_CONSOLE)
         _t.sleep(5)
+    return False
 
 
 def _sync_bastion_kubeadmin_pw(
@@ -12207,11 +12357,19 @@ def _make_oc_and_csr_helpers(
     return _oc, _approve_csrs
 
 
-def _ocp_vm_wait_for_api(_oc, _push, deadline):
+def _ocp_vm_wait_for_api(_oc, _push, deadline, *, should_abort=None):
+    """Wait for the OCP API to answer ``oc get nodes``.
+
+    Returns True when the API is up, False on deadline or abort. An abort does
+    not push a "timeout" frame: the project was stopped on purpose, so the
+    status is left for the next start to resolve.
+    """
     import time as _t
 
     _push("oc", _MSG_WAITING_API)
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         try:
             result = _oc(_CMD_GET_NODES, timeout=10)
             if result and "Ready" in result:
@@ -12234,10 +12392,13 @@ def _ocp_vm_restart_ingress(_oc, _push, skip=False):
     )
 
 
-def _ocp_vm_final_csr_sweep(_approve_csrs, _push):
+def _ocp_vm_final_csr_sweep(_approve_csrs, _push, *, should_abort=None):
+    """Approve any last CSRs; stops early if the project leaves ``active``."""
     import time as _t
 
     for _ in range(6):
+        if should_abort and should_abort():
+            return
         approved = _approve_csrs()
         if not approved:
             break
@@ -12320,6 +12481,16 @@ def _ocp_vm_health_inner(
             vm_name=vm_name,
         )
 
+    def _aborted() -> bool:
+        return _monitor_owner_off(project_id)
+
+    def _stand_down():
+        logger.info(
+            "OCP VM monitor %s/%s: project left active — standing down",
+            project_id[:8],
+            vm_name,
+        )
+
     # Find bastion for exec
     nodes = topo.get("nodes", [])
     vm_node = next((n for n in nodes if n["id"] == vm_id), None)
@@ -12348,21 +12519,31 @@ def _ocp_vm_health_inner(
     deadline = _t.time() + 1800
     logger.info("OCP VM monitor started for %s/%s", project_id[:8], vm_name)
 
-    if not _ocp_vm_wait_for_api(_oc, _push, deadline):
+    if not _ocp_vm_wait_for_api(_oc, _push, deadline, should_abort=_aborted):
+        if _aborted():
+            return _stand_down()
         _ocp_update_status(project_id, "error", int(_t.time() - start))
         return
 
-    _ocp_vm_poll_with_csrs(_oc, _approve_csrs, _push, deadline)
+    _ocp_vm_poll_with_csrs(_oc, _approve_csrs, _push, deadline, should_abort=_aborted)
+    if _aborted():
+        return _stand_down()
     _ocp_vm_restart_ingress(_oc, _push, skip=is_recert)
     if not is_recert:
         _t.sleep(10)
-    _ocp_vm_wait_for_console(_oc, _approve_csrs, _push, deadline)
+    _ocp_vm_wait_for_console(_oc, _approve_csrs, _push, deadline, should_abort=_aborted)
+    if _aborted():
+        return _stand_down()
 
-    _ocp_vm_final_csr_sweep(_approve_csrs, _push)
+    _ocp_vm_final_csr_sweep(_approve_csrs, _push, should_abort=_aborted)
+    if _aborted():
+        return _stand_down()
 
     configure_browser = bool(
         vm_node and vm_node.get("data", {}).get("configureBastionBrowser")
     )
+    if _aborted():
+        return _stand_down()
     browser_ready = True
     if configure_browser:
         browser_ready = bool(
@@ -12380,6 +12561,8 @@ def _ocp_vm_health_inner(
                 status_phase="browser",
             )
         )
+        if _aborted():
+            return _stand_down()
 
     elapsed_secs = int(_t.time() - start)
     _ocp_vm_monitor_finalize(
@@ -12608,9 +12791,21 @@ def _ocp_extract_topology_info(topology):
 
 
 def _ocp_wait_for_bastion_ssh(
-    host, project_id, bastion, bastion_ip, password, push_fn, deadline
+    host,
+    project_id,
+    bastion,
+    bastion_ip,
+    password,
+    push_fn,
+    deadline,
+    *,
+    should_abort=None,
 ):
-    """Phase 1: wait for bastion SSH to become available. Returns True if ready."""
+    """Phase 1: wait for bastion SSH to become available. Returns True if ready.
+
+    Aborts quietly (no "timeout" frame) when ``should_abort`` fires, e.g. the
+    project was stopped and its bastion VM powered off mid-wait.
+    """
     import time as _t
 
     if host.host_type != "kubevirt-cluster":
@@ -12630,6 +12825,8 @@ def _ocp_wait_for_bastion_ssh(
 
     push_fn("ssh", "waiting for bastion")
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         result = _exec_on_bastion(
             host, project_id, bastion_ip, password, "echo ok", timeout=5
         )
@@ -12642,12 +12839,17 @@ def _ocp_wait_for_bastion_ssh(
     return False
 
 
-def _ocp_wait_for_direct_oc(host, project_id, push_fn, deadline):
-    """Phase 1 (no bastion): wait for direct oc access. Returns True if ready."""
+def _ocp_wait_for_direct_oc(host, project_id, push_fn, deadline, *, should_abort=None):
+    """Phase 1 (no bastion): wait for direct oc access. Returns True if ready.
+
+    Aborts quietly (no "timeout" frame) when ``should_abort`` fires.
+    """
     import time as _t
 
     push_fn("oc", "waiting for OCP API")
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         try:
             result = _exec_oc(host, project_id, "get nodes --no-headers", timeout=10)
             if result and "Ready" in result:
@@ -12973,13 +13175,22 @@ def _report_pre_install_status(check, push_fn):
         push_fn("installing", "preparing environment")
 
 
-def _ocp_wait_for_install_log(host, project_id, bastion_ip, password, push_fn):
-    """Wait for install.log to appear, reporting oc-mirror / registry activity."""
+def _ocp_wait_for_install_log(
+    host, project_id, bastion_ip, password, push_fn, *, should_abort=None
+):
+    """Wait for install.log to appear, reporting oc-mirror / registry activity.
+
+    Returns True once the log exists, False when ``should_abort`` fires. This
+    wait can last up to 90 minutes while images mirror, so an abort check here
+    is what keeps a stopped project from polling its powered-off bastion.
+    """
     import time as _t
 
     push_fn("installing", "preparing environment")
     pre_install_deadline = _t.time() + 5400
     while _t.time() < pre_install_deadline:
+        if should_abort and should_abort():
+            return False
         check = _exec_on_bastion(
             host,
             project_id,
@@ -12991,10 +13202,11 @@ def _ocp_wait_for_install_log(host, project_id, bastion_ip, password, push_fn):
             timeout=10,
         )
         if check and "/home/" in check.split("---")[-1]:
-            return
+            return True
         if check:
             _report_pre_install_status(check, push_fn)
         _t.sleep(15)
+    return False
 
 
 def _check_install_terminal_state(full_text, push_fn, project_id, start, _t):
@@ -13035,15 +13247,29 @@ def _check_install_terminal_state(full_text, push_fn, project_id, start, _t):
 
 
 def _ocp_monitor_fresh_install(
-    host, project_id, bastion_ip, password, cp_names, push_fn, start
+    host,
+    project_id,
+    bastion_ip,
+    password,
+    cp_names,
+    push_fn,
+    start,
+    *,
+    should_abort=None,
 ):
     """Monitor fresh OCP install via install.log.
 
-    Returns ('complete', elapsed), ('error', None), or ('timeout', None).
+    Returns ('complete', elapsed), ('error', None), ('stopped', None), or
+    ('timeout', None). 'stopped' means the project left ``active`` mid-install:
+    nothing is written so the next start re-attaches and re-reads the log.
     """
     import time as _t
 
-    _ocp_wait_for_install_log(host, project_id, bastion_ip, password, push_fn)
+    log_ready = _ocp_wait_for_install_log(
+        host, project_id, bastion_ip, password, push_fn, should_abort=should_abort
+    )
+    if not log_ready and should_abort and should_abort():
+        return "stopped", None
 
     # Monitor install.log progress with structured phases
     push_fn("installing", "waiting for OpenShift install")
@@ -13062,6 +13288,8 @@ def _ocp_monitor_fresh_install(
     phases_seen = set()
 
     while _t.time() < install_deadline:
+        if should_abort and should_abort():
+            return "stopped", None
         result = _exec_on_bastion(
             host,
             project_id,
@@ -13089,6 +13317,8 @@ def _ocp_monitor_fresh_install(
         push_fn("installing", detail, items=items)
         _t.sleep(15)
 
+    if should_abort and should_abort():
+        return "stopped", None
     push_fn("timeout", "install timed out")
     _ocp_update_status(project_id, "error")
     logger.warning("OCP install timed out for %s", project_id[:8])
@@ -13096,9 +13326,20 @@ def _ocp_monitor_fresh_install(
 
 
 def _ocp_wait_for_nodes_ready(
-    host, project_id, bastion_ip, password, cp_names, push_fn, deadline
+    host,
+    project_id,
+    bastion_ip,
+    password,
+    cp_names,
+    push_fn,
+    deadline,
+    *,
+    should_abort=None,
 ):
-    """Phase 3: wait for nodes Ready, approve CSRs. Returns True if all ready."""
+    """Phase 3: wait for nodes Ready, approve CSRs. Returns True if all ready.
+
+    Returns False on deadline or when ``should_abort`` fires.
+    """
     import time as _t
 
     logger.info("OCP monitor %s: waiting for nodes Ready", project_id[:8])
@@ -13110,6 +13351,8 @@ def _ocp_wait_for_nodes_ready(
         return _approve_pending_csrs(host, project_id, bastion_ip, password)
 
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         result = _exec_on_bastion(
             host, project_id, bastion_ip, password, _CMD_GET_NODES, timeout=10
         )
@@ -13130,8 +13373,13 @@ def _ocp_wait_for_nodes_ready(
     return False
 
 
-def _ocp_wait_for_operators(host, project_id, bastion_ip, password, push_fn, deadline):
-    """Phase 4: wait for cluster operators. Returns True if all available."""
+def _ocp_wait_for_operators(
+    host, project_id, bastion_ip, password, push_fn, deadline, *, should_abort=None
+):
+    """Phase 4: wait for cluster operators. Returns True if all available.
+
+    Returns False on deadline or when ``should_abort`` fires.
+    """
     import time as _t
 
     logger.info("OCP monitor %s: waiting for operators", project_id[:8])
@@ -13142,6 +13390,8 @@ def _ocp_wait_for_operators(host, project_id, bastion_ip, password, push_fn, dea
         return _approve_pending_csrs(host, project_id, bastion_ip, password)
 
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         last_csr_check_ops = _approve_csrs_if_due(
             _do_approve, push_fn, last_csr_check_ops
         )
@@ -13225,9 +13475,20 @@ def _ocp_check_console_route(host, project_id, bastion_ip, password, push_fn):
 
 
 def _ocp_wait_for_console_route(
-    host, project_id, bastion_ip, password, push_fn, deadline, topology
+    host,
+    project_id,
+    bastion_ip,
+    password,
+    push_fn,
+    deadline,
+    topology,
+    *,
+    should_abort=None,
 ):
-    """Phase 5: wait for console route. Returns True if console ready."""
+    """Phase 5: wait for console route. Returns True if console ready.
+
+    Returns False on deadline or when ``should_abort`` fires.
+    """
     import time as _t
 
     logger.info("OCP monitor %s: waiting for console", project_id[:8])
@@ -13253,6 +13514,8 @@ def _ocp_wait_for_console_route(
         return _approve_pending_csrs(host, project_id, bastion_ip, password)
 
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return False
         last_csr_check_console = _approve_csrs_if_due(
             _do_approve, push_fn, last_csr_check_console
         )
@@ -13423,14 +13686,27 @@ def _maybe_approve_csrs_during_ping(
 
 
 def _ocp_ping_cp_nodes(
-    host, project_id, bastion_ip, password, cp_names, push_fn, deadline
+    host,
+    project_id,
+    bastion_ip,
+    password,
+    cp_names,
+    push_fn,
+    deadline,
+    *,
+    should_abort=None,
 ):
-    """Phase 2: ping control-plane nodes and approve CSRs while waiting."""
+    """Phase 2: ping control-plane nodes and approve CSRs while waiting.
+
+    Returns early when ``should_abort`` fires (project stopped).
+    """
     import time as _t
 
     push_fn("nodes", "pinging control plane nodes")
     last_csr_check_ping = 0.0
     while _t.time() < deadline:
+        if should_abort and should_abort():
+            return
         last_csr_check_ping = _maybe_approve_csrs_during_ping(
             host, project_id, bastion_ip, password, push_fn, last_csr_check_ping
         )
@@ -13445,17 +13721,27 @@ def _ocp_ping_cp_nodes(
         _t.sleep(5)
 
 
-def _ocp_final_csr_sweep(host, project_id, bastion_ip, password, topology, push_fn):
-    """Run final CSR approval sweep and post-pattern cert refresh."""
+def _ocp_final_csr_sweep(
+    host, project_id, bastion_ip, password, topology, push_fn, *, should_abort=None
+):
+    """Run final CSR approval sweep and post-pattern cert refresh.
+
+    Stops early (including skipping the cert refresh) if the project leaves
+    ``active``.
+    """
     import time as _t
 
     for _ in range(6):
+        if should_abort and should_abort():
+            return
         approved = _approve_pending_csrs(host, project_id, bastion_ip, password)
         if not approved:
             break
         push_fn("certs", f"approved {approved} certificate(s)")
         _t.sleep(10)
 
+    if should_abort and should_abort():
+        return
     if _is_pattern_deploy(topology):
         _ocp_post_pattern_cert_refresh(
             host, project_id, bastion_ip, password, topology, push_fn
@@ -13514,6 +13800,14 @@ def _ocp_health_inner(project_id, host_id, topology, deploy_start, _mon_db):
     def _push(phase, detail, items=None):
         _ocp_push_status(project_id, phase, f"{detail} ({_elapsed()})", items)
 
+    def _aborted() -> bool:
+        return _monitor_owner_off(project_id)
+
+    def _stand_down():
+        logger.info(
+            "OCP monitor %s: project left active — standing down", project_id[:8]
+        )
+
     # Extract topology info
     bastion, bastion_ip, password, cp_names, dns_domain = _ocp_extract_topology_info(
         topology
@@ -13530,28 +13824,53 @@ def _ocp_health_inner(project_id, host_id, topology, deploy_start, _mon_db):
     # Phase 1: Wait for OCP access (bastion SSH or direct oc)
     if bastion:
         if not _ocp_wait_for_bastion_ssh(
-            host, project_id, bastion, bastion_ip, password, _push, deadline
+            host,
+            project_id,
+            bastion,
+            bastion_ip,
+            password,
+            _push,
+            deadline,
+            should_abort=_aborted,
         ):
             return
         logger.info(
             "OCP monitor %s: bastion SSH ready (%s)", project_id[:8], _elapsed()
         )
-    elif not _ocp_wait_for_direct_oc(host, project_id, _push, deadline):
+    elif not _ocp_wait_for_direct_oc(
+        host, project_id, _push, deadline, should_abort=_aborted
+    ):
         return
 
     # Fresh install path (non-pattern with bastion) — monitor and return
     is_pattern = _is_pattern_deploy(topology)
     if not is_pattern and bastion:
         _ocp_monitor_fresh_install(
-            host, project_id, bastion_ip, password, cp_names, _push, start
+            host,
+            project_id,
+            bastion_ip,
+            password,
+            cp_names,
+            _push,
+            start,
+            should_abort=_aborted,
         )
         return
 
     # Phase 2: Ping CP nodes (pattern deploy path)
     if bastion:
         _ocp_ping_cp_nodes(
-            host, project_id, bastion_ip, password, cp_names, _push, deadline
+            host,
+            project_id,
+            bastion_ip,
+            password,
+            cp_names,
+            _push,
+            deadline,
+            should_abort=_aborted,
         )
+    if _aborted():
+        return _stand_down()
 
     logger.info("OCP monitor %s: nodes reachable (%s)", project_id[:8], _elapsed())
 
@@ -13569,17 +13888,47 @@ def _ocp_health_inner(project_id, host_id, topology, deploy_start, _mon_db):
 
     # Phase 3-5: nodes Ready, operators, console
     nodes_ready = _ocp_wait_for_nodes_ready(
-        host, project_id, bastion_ip, password, cp_names, _push, deadline
+        host,
+        project_id,
+        bastion_ip,
+        password,
+        cp_names,
+        _push,
+        deadline,
+        should_abort=_aborted,
     )
-    operators_ready = _ocp_wait_for_operators(
-        host, project_id, bastion_ip, password, _push, deadline
-    )
-    console_ready = _ocp_wait_for_console_route(
-        host, project_id, bastion_ip, password, _push, deadline, topology
-    )
+    operators_ready = False
+    console_ready = False
+    if not _aborted():
+        operators_ready = _ocp_wait_for_operators(
+            host,
+            project_id,
+            bastion_ip,
+            password,
+            _push,
+            deadline,
+            should_abort=_aborted,
+        )
+    if not _aborted():
+        console_ready = _ocp_wait_for_console_route(
+            host,
+            project_id,
+            bastion_ip,
+            password,
+            _push,
+            deadline,
+            topology,
+            should_abort=_aborted,
+        )
+    if _aborted():
+        return _stand_down()
 
     # Final CSR sweep + post-pattern cert refresh
-    _ocp_final_csr_sweep(host, project_id, bastion_ip, password, topology, _push)
+    _ocp_final_csr_sweep(
+        host, project_id, bastion_ip, password, topology, _push, should_abort=_aborted
+    )
+    if _aborted():
+        return _stand_down()
 
     # Final status
     elapsed_secs = int(_t.time() - start)
@@ -14084,7 +14433,7 @@ def _finalize_project_active(s, project, project_id, topology):
         )
         project.auto_stop_warned = False
 
-    if _has_ocp_monitor(topology):
+    if _has_ocp_monitor(topology) and not _is_manual_install(topology):
         project.ocp_status = "monitoring"
         project.ocp_status_detail = None
         project.ocp_install_elapsed = None

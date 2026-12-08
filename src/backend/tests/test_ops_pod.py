@@ -1848,3 +1848,112 @@ def test_recert_gate_fast_fails_on_ovn_mtu_mismatch():
     script = _recert_cluster_block("ocp-x", "/workdir", "multinode")
     assert "too small for specified overlay MTU" in script
     assert "recert failed" in script
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Monitor lifecycle gate — stopped projects must not be polled
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _project_in_state(session, state: str, ocp_status: str = "monitoring"):
+    """Insert a user + project in ``state`` and return the project id."""
+    import uuid
+
+    from app.models.project import Project
+    from app.models.user import User
+
+    user = User(email=f"gate-{state}-{uuid.uuid4().hex[:8]}@example.com")
+    session.add(user)
+    session.flush()
+    proj = Project(
+        id=str(uuid.uuid4()),
+        name=f"monitor-gate-{state}",
+        owner_id=user.id,
+        state=state,
+        ocp_status=ocp_status,
+        topology={},
+        deployed_topology={"clusters": [{"id": "ocp", "name": "ocp"}]},
+    )
+    session.add(proj)
+    session.commit()
+    return proj.id
+
+
+def test_monitor_owner_off_tracks_compute_lifecycle(isolated_quota_database):
+    """Only compute-off states stand a monitor down.
+
+    ``deploying``/``reconfiguring`` must NOT: the ops-pod install monitor is
+    enqueued at the tail of a deploy, while the project is still ``deploying``.
+    """
+    from app.services.deploy_service import _monitor_owner_off
+
+    session = isolated_quota_database()
+    expected = {
+        "stopped": True,
+        "stopping": True,
+        "deleting": True,
+        "cleanup_pending": True,
+        "active": False,
+        "deploying": False,
+        "reconfiguring": False,
+        "error": False,
+    }
+    for state, want in expected.items():
+        pid = _project_in_state(session, state)
+        assert _monitor_owner_off(pid) is want, state
+    session.close()
+
+    # A missing row must not abandon a live monitor.
+    assert _monitor_owner_off("00000000-0000-0000-0000-000000000000") is False
+
+
+def test_resume_ops_pod_monitors_skips_stopped_project(isolated_quota_database):
+    """A stopped project is left alone (status frozen at monitoring); only the
+    next start makes it eligible again."""
+    import app.services.deploy_service as ds
+
+    session = isolated_quota_database()
+    _project_in_state(session, "stopped")
+    session.close()
+
+    with (
+        patch.object(ds, "_start_ops_pod_install_monitor") as start,
+        patch("app.services.template_loader.ocp_install_via", return_value="pod"),
+    ):
+        ds.resume_ops_pod_monitors()
+
+    start.assert_not_called()
+
+
+@patch("app.services.deploy_service._release_ops_monitor_lock")
+@patch("app.services.deploy_service._monitor_owner_off", return_value=True)
+@patch("app.services.deploy_service._ops_monitor_exit_requested", return_value=False)
+def test_ops_pod_monitor_precheck_stands_down_when_project_off(
+    _exit_requested, _owner_off, release_lock
+):
+    """The install monitor exits (releasing its lock) without halting the pod."""
+    from app.services.deploy_service import _ops_pod_monitor_precheck
+
+    result = _ops_pod_monitor_precheck("proj-12345678", MagicMock(), ["ocp"], 0.0)
+
+    assert result == "stopped"
+    release_lock.assert_called_once_with("proj-12345678")
+
+
+def test_ocp_vm_wait_for_api_aborts_before_oc_call():
+    """A stop mid-wait stops `oc` traffic immediately and does not emit a
+    timeout frame."""
+    import time
+
+    from app.services.deploy_service import _ocp_vm_wait_for_api
+
+    oc_fn = MagicMock(return_value="")
+    push_fn = MagicMock()
+
+    ready = _ocp_vm_wait_for_api(
+        oc_fn, push_fn, time.time() + 60, should_abort=lambda: True
+    )
+
+    assert ready is False
+    oc_fn.assert_not_called()
+    assert all(call.args[0] != "timeout" for call in push_fn.call_args_list)

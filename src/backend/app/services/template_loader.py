@@ -113,7 +113,11 @@ def normalize_cluster_disks(cluster: dict) -> dict:
 # "bastion" (install from a bastion VM) and "pod" (in-cluster ops pod). It is
 # persisted on the generated topology as ``topology["ocpInstallVia"]`` so both
 # project-creation (customize_topology) and deploy-time code can read it.
-_OCP_INSTALL_VIA_VALUES = ("bastion", "pod")
+# "manual" = the operator hand-runs the install (see the manual ABI guide).
+# Troshka must not attach an install monitor for it: there is no ops pod and no
+# bastion-driven install.log, so a monitor can only flip a healthy hand-built
+# cluster to ``error``.
+_OCP_INSTALL_VIA_VALUES = ("bastion", "pod", "manual")
 
 
 def _normalize_install_via(value) -> str:
@@ -156,6 +160,11 @@ def resolve_install_via(source: dict, default: str | None = None) -> str:
     if raw is None:
         return _normalize_install_via(default)
     return _normalize_install_via(raw)
+
+
+def is_manual_install(topology: dict) -> bool:
+    """True when the operator hand-runs the OCP install inside the project."""
+    return ocp_install_via(topology) == "manual"
 
 
 def ocp_install_via(topology: dict) -> str:
