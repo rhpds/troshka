@@ -151,7 +151,7 @@ function isOcpCreationBlocked(options: CreationRequirements): boolean {
   if (template?.category !== "openshift") return false;
   if (!commonPassword || (template.requires_pull_secret !== false && pullSecretStatus !== "valid")) return true;
   if (loadingVersions && !template.versions?.length) return true;
-  return installVia === "bastion" && (!bastionImageId || !bastionIsoId || !!bmcIpError);
+  return (installVia === "bastion") && (!bastionImageId || !bastionIsoId || !!bmcIpError);
 }
 
 function isProjectCreationBlocked(options: CreationRequirements): boolean {
@@ -284,7 +284,7 @@ export function NewProjectModal({ onClose, onCreated, userRole, availableHosts, 
   const [ocpVersion, setOcpVersion] = useState("");
   const [ocpVersions, setOcpVersions] = useState<{minor: string; latest: string}[]>([]);
   const [autoInstallOcp, setAutoInstallOcp] = useState(true);
-  const [installVia, setInstallVia] = useState<"pod" | "bastion">("pod");
+  const [installVia, setInstallVia] = useState<"pod" | "bastion" | "manual">("pod");
   const [blockOutbound, setBlockOutbound] = useState(true);
   const [deployHostId, setDeployHostId] = useState("");
   const [customVersion, setCustomVersion] = useState(false);
@@ -832,12 +832,17 @@ export function NewProjectModal({ onClose, onCreated, userRole, availableHosts, 
                 </div>}
                 {_isOcp && <div style={{ borderTop: "1px solid var(--pf-t--global--border--color--default)", paddingTop: 12, marginTop: 4 }}>
                   <LabeledField style={{ fontSize: 12, display: "block", marginBottom: 4 }} label={<>Install method</>}>
-                  <select aria-label="Install method" style={inputStyle} value={installVia} onChange={(e) => setInstallVia(e.target.value as "pod" | "bastion")}>
+                  <select aria-label="Install method" style={inputStyle} value={installVia} onChange={(e) => setInstallVia(e.target.value as "pod" | "bastion" | "manual")}>
                     <option value="pod">Pod (default)</option>
                     <option value="bastion">Bastion</option>
+                    <option value="manual">Manual (hand-run)</option>
                   </select></LabeledField>
                   <div style={{ fontSize: 10, color: "var(--pf-t--global--text--color--subtle)", marginTop: 6 }}>
-                    {installVia === "bastion" ? "Installs from a dedicated bastion VM." : "Installs from an ephemeral ops pod (no bastion VM)."}
+                    {installVia === "bastion"
+                      ? "Troshka installs automatically from a dedicated bastion VM."
+                      : installVia === "manual"
+                        ? "You run the install yourself. Troshka will not track progress or report install status."
+                        : "Installs from an ephemeral ops pod (no bastion VM)."}
                   </div>
                 </div>}
                 <div style={{ borderTop: "1px solid var(--pf-t--global--border--color--default)", paddingTop: 12, marginTop: 4 }}>

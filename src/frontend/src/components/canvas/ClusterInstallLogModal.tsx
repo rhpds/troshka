@@ -264,6 +264,7 @@ export type ClusterInstallLogPanelProps = {
 
 type InstallLogResponse = {
   output?: string;
+  install_via?: string;
   cluster_status?: string;
   deploy_started_at?: number;
   install_started_at?: number;
@@ -335,6 +336,10 @@ export function ClusterInstallLogPanel({
   const [installStartedAt, setInstallStartedAt] = useState<number | null>(null);
   const [installElapsed, setInstallElapsed] = useState<number | null>(null);
   const [controlPlaneUsableElapsed, setControlPlaneUsableElapsed] = useState<number | null>(null);
+  // "pod" | "bastion" installs are Troshka-driven and monitored. "manual" is
+  // hand-run: there is no log to stream and no status to report, so the panel
+  // must not claim a failure.
+  const [installVia, setInstallVia] = useState<string | null>(null);
   // kubeadmin password + kubeconfig availability, polled live from the backend
   // (harvested from the ops pod after install) so credentials appear without a
   // project reload. Null until the first poll returns.
@@ -450,6 +455,7 @@ export function ClusterInstallLogPanel({
     );
     if (typeof data.cluster_status === "string") {
       setClusterStatus(data.cluster_status);
+      setInstallVia(data.install_via ?? null);
       if (data.cluster_status === "error") {
         cancellingRef.current = false;
         setCancelling(false);
@@ -507,14 +513,17 @@ export function ClusterInstallLogPanel({
   const workerReady = parseWorkerReady(log);
   const installed = stages.at(-1)?.state === "done";
   // Terminal = complete, failed, or cancelling: stop advancing the timer.
-  const terminal = installed || failed || cancelling;
+  const manual = installVia === "manual";
+  const terminal = installed || failed || cancelling || manual;
 
   // Prominent header status badge — mirrors the canvas/project-list OCP status
   // so the outcome is obvious from the log view itself, not just the palette.
   // Pattern deploys recert (never reinstall) — surface that distinctly (violet)
   // so it's not mistaken for a fresh install.
   const isRecert = /\(recert\)/i.test(log);
-  const statusBadge = installStatusBadge({ cancelling, failed, stuck, installed, isRecert });
+  const statusBadge = manual
+    ? { label: "Manual", fg: "#22d3ee", bg: "rgba(34,211,238,0.10)", bd: "rgba(34,211,238,0.40)" }
+    : installStatusBadge({ cancelling, failed, stuck, installed, isRecert });
 
   // Prefer per-attempt install_started_at (reset on restart) over project deploy start.
   const timerBase = installStartedAt ?? deployStartedAt;
@@ -696,7 +705,7 @@ export function ClusterInstallLogPanel({
             )}
           </h3>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            {!terminal && !isRecert && (
+            {!terminal && !isRecert && !manual && (
               <button type="button"
                 onClick={handleCancelInstall}
                 disabled={cancelling || restarting}
@@ -714,7 +723,7 @@ export function ClusterInstallLogPanel({
                 {cancelling ? "Cancelling…" : "Cancel build"}
               </button>
             )}
-            {(failed || stuck) && !isRecert && (
+            {(failed || stuck) && !isRecert && !manual && (
               <button type="button"
                 onClick={handleRestartInstall}
                 disabled={restarting || cancelling}
@@ -940,7 +949,9 @@ export function ClusterInstallLogPanel({
                   className="project-btn-spinner"
                   style={{ width: 12, height: 12, display: "inline-block", verticalAlign: "middle", marginRight: 6 }}
                 />
-                {installLoadingText(restarting, loading)}
+                {manual
+                  ? "Manual install (install_via=manual). You are running the install yourself, so Troshka does not track progress or the log."
+                  : installLoadingText(restarting, loading)}
               </span>
             )}
           </pre>
