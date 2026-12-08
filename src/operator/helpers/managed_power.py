@@ -175,11 +175,13 @@ def validate_pending_cleanup_marker(root, value, stopped):
 
 def cleanup_bootstrap(value, by_uid=None):
     """Exact built-in OpenShift defaults and existing Troshka base grants only."""
-    from helpers.native_custody import support
+    from helpers.native_custody import command_request, identity, support
 
     attested = support(value, by_uid or {})
     if attested is not None:
         return attested
+    if command_request(value, by_uid or {}):
+        return {"custody": identity(value)}
     meta = value.get("metadata", {})
     name, namespace = meta.get("name"), meta.get("namespace")
     if value.get("kind") == "Secret":
@@ -722,6 +724,7 @@ def verify_chain(value, root, by_uid):
     while value["metadata"]["uid"] != root["metadata"]["uid"]:
         from helpers.native_custody import (
             bmc_shape,
+            command_request,
             matches,
             support_shape,
             writer_secret,
@@ -735,7 +738,8 @@ def verify_chain(value, root, by_uid):
         seen.add(uid)
         refs = value["metadata"].get("ownerReferences", [])
         require(
-            len(refs) == 1 and refs[0].get("controller") is True,
+            len(refs) == 1
+            and (refs[0].get("controller") is True or command_request(value, by_uid)),
             "managed_ownership_unverified",
         )
         ref = refs[0]

@@ -25,6 +25,15 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   origin-checkpoint observer while an install runs, and boot/media failures
   report a specific reason instead of the generic "Installer reported an
   error".
+- Virtual-media and power commands no longer poison a project's origin
+  checkpoints. The BMC pod records each immutable `bmc-command-*` ConfigMap with
+  a single `TroshkaProject` owner that omits the controller flag, and the
+  ownership walk rejected that shape (`managed_ownership_unverified`). After the
+  first InsertMedia, every later checkpoint ack in that namespace was refused,
+  so media eject held forever with `origin_checkpoint_pending` and the affected
+  VMs stayed `Reconfiguring`. The exact command-record shape (immutable,
+  request label, one command key, owning root) is now accepted as retained
+  custody for both cleanup admission and the inventory walk.
 - Operators can now adopt one unassigned owner's existing work into their
   employer organization without deleting or redeploying projects. The new
   `scripts/adopt_unassigned_work.py` dry-runs an inventory digest, requires a

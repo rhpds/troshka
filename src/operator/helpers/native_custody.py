@@ -385,6 +385,40 @@ def bmc_grant(value, ns):
     return False
 
 
+COMMAND_REQUEST_LABEL = "troshka.redhat.com/bmc-command-request"
+
+
+def command_request(value, by_uid):
+    """Recognize the immutable BMC command record emitted by the BMC pod.
+
+    The virtual BMC stamps these ConfigMaps with a single TroshkaProject owner
+    reference *without* the controller flag, so a generic ownership walk rejects
+    them and every later origin-checkpoint request in that namespace is refused
+    with ``managed_ownership_unverified`` (observed as a permanently held media
+    eject / agent-ISO insert). Their fixed shape - immutable, request label,
+    exactly one command key, owned by the only root - is the authority here.
+    """
+    roots = [v for v in (by_uid or {}).values() if v.get("kind") == "TroshkaProject"]
+    meta = value.get("metadata") or {}
+    if len(roots) != 1 or value.get("kind") != "ConfigMap":
+        return False
+    root = roots[0]
+    refs = meta.get("ownerReferences") or []
+    return (
+        meta.get("immutable") is True
+        and str(meta.get("name", "")).startswith("bmc-command-")
+        and meta.get("labels", {}).get(COMMAND_REQUEST_LABEL) == "v1"
+        and set(value.get("data") or {}) == {"command"}
+        and not value.get("binaryData")
+        and not meta.get("deletionTimestamp")
+        and meta.get("namespace") == root["metadata"].get("namespace")
+        and len(refs) == 1
+        and refs[0].get("kind") == "TroshkaProject"
+        and refs[0].get("name") == root["metadata"]["name"]
+        and refs[0].get("uid") == root["metadata"]["uid"]
+    )
+
+
 def support(value, by_uid):
     roots = [v for v in by_uid.values() if v.get("kind") == "TroshkaProject"]
     if len(roots) != 1:
