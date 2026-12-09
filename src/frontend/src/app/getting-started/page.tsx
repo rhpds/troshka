@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import {
   PageSection,
   Title,
@@ -87,6 +88,7 @@ const tocItems = [
   { label: "Port Forwarding", href: "#port-forwarding" },
   { label: "Quick Start Templates", href: "#quick-starts" },
   { label: "Import Template YAML", href: "#import-yaml" },
+  { label: "Guides & Runbooks", href: "#guides" },
 ];
 
 function SectionHeading({ id, children }: Readonly<{ id: string; children: React.ReactNode }>) {
@@ -312,6 +314,38 @@ export default function GettingStartedPage() {
             OpenShift templates can define member roles and static NIC addresses in <code>ocp[].nodes</code>.
             After import, the canvas auto-layouts the topology and you can edit it before deploying.
           </p>
+        </Step>
+
+        <SectionHeading id="guides">Guides &amp; Runbooks</SectionHeading>
+
+        <Step number={0} title="">
+          <p>
+            Step-by-step operator procedures that go beyond the wizard. Each one is
+            versioned with Troshka and opens inside the app.
+          </p>
+          <Link
+            href="/guides/ocp-manual-install"
+            style={{
+              display: "block",
+              marginTop: 14,
+              padding: "16px 18px",
+              borderRadius: 8,
+              border: "1px solid rgba(108,99,255,0.35)",
+              background: "rgba(108,99,255,0.08)",
+              textDecoration: "none",
+              color: "inherit",
+            }}
+          >
+            <div style={{ fontWeight: 600, fontSize: 15, color: "#a78bfa" }}>
+              Deploy OCP by Hand (Manual Mode) →
+            </div>
+            <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>
+              Method of procedure for hand-running an OpenShift Agent-Based Installer
+              install in a project created with <strong>Install method → Manual
+              (hand-run)</strong>: networks and DNS, agent ISO, virtual-media and boot
+              sequencing, monitoring, verification and cleanup.
+            </div>
+          </Link>
         </Step>
       </PageSection>
     </>

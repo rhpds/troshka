@@ -50,6 +50,15 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
   and `bastion` installs keep their monitored progress, and `bastion` remains
   fully automatic. Previously a healthy hand-built cluster was flipped to
   `ocp_status=error` once the monitor found nothing to poll.
+- The manual OCP install method of procedure is now published in the product.
+  *Getting Started → Guides & Runbooks → Deploy OCP by Hand (Manual Mode)*
+  renders the versioned guide (`public/guides/ocp-manual-install.md`) in-app,
+  with a download link for offline use. The guide also documents how to run the
+  BMC-network reachability checks *inside* the project's virtual BMC pod
+  (`oc exec … deploy/bmc-<project>`), which was previously ambiguous,
+  clarifies that the boot-from-ISO path depends on a blank disk rather than on
+  the Redfish `Cd` override, and records that the install method is fixed at
+  project creation — there is no UI control to convert an existing project.
 - Operators can now adopt one unassigned owner's existing work into their
   employer organization without deleting or redeploying projects. The new
   `scripts/adopt_unassigned_work.py` dry-runs an inventory digest, requires a

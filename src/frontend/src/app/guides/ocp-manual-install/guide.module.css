@@ -1,0 +1,132 @@
+.doc {
+  max-width: 900px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  opacity: 0.9;
+}
+
+/* The page supplies its own <h1>; drop the document's duplicate title. */
+.doc > h1:first-child { display: none; }
+
+.doc > :first-child { margin-top: 0; }
+.doc > :last-child { margin-bottom: 0; }
+
+.doc p, .doc ul, .doc ol, .doc blockquote, .doc pre, .doc table {
+  margin-block: 0 1rem;
+}
+
+.doc h1, .doc h2, .doc h3, .doc h4, .doc h5, .doc h6 {
+  font-weight: 650;
+  line-height: 1.3;
+  margin-block: 2rem 0.75rem;
+}
+
+.doc h1 { font-size: 1.7rem; }
+.doc h2 {
+  font-size: 1.25rem;
+  padding-block-end: 0.5rem;
+  border-block-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+.doc h3 { font-size: 1.08rem; }
+.doc h4, .doc h5, .doc h6 { font-size: 1rem; }
+
+.doc ul, .doc ol { padding-inline-start: 1.5rem; }
+.doc ul { list-style: disc; }
+.doc ol { list-style: decimal; }
+.doc li { margin-block: 0.3rem; }
+.doc li > ul, .doc li > ol { margin-block: 0.3rem 0; }
+
+.doc code {
+  font-family: var(--pf-t--global--font--family--mono, monospace);
+  font-size: 0.88em;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.3rem;
+}
+
+.doc pre {
+  padding: 0.85rem 1rem;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 0.4rem;
+  overflow-x: auto;
+  white-space: pre;
+  line-height: 1.5;
+}
+.doc pre code { padding: 0; background: none; font-size: 0.85em; }
+
+.doc blockquote {
+  border-inline-start: 3px solid #a78bfa;
+  padding-inline-start: 1rem;
+  opacity: 0.9;
+}
+
+.doc hr {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  margin-block: 1.75rem;
+}
+
+.doc a { color: #a78bfa; }
+
+.doc th, .doc td {
+  padding: 0.6rem 0.8rem;
+  text-align: start;
+  vertical-align: top;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+.doc th { font-weight: 650; background: color-mix(in srgb, currentColor 7%, transparent); }
+.doc td { font-size: 0.95em; }
+
+.tableScroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 0 1.25rem;
+}
+
+/* Guide index + page chrome */
+.page {
+  padding: 24px 32px 64px;
+}
+
+.crumb {
+  font-size: 13px;
+  color: #a78bfa;
+  text-decoration: none;
+}
+.crumb:hover { text-decoration: underline; }
+
+.title {
+  font-size: 28px;
+  font-weight: 650;
+  margin: 10px 0 6px;
+}
+
+.subtitle {
+  max-width: 760px;
+  opacity: 0.7;
+  font-size: 14px;
+  margin-bottom: 18px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-block: 12px;
+  margin-bottom: 24px;
+  border-block: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  font-size: 13px;
+}
+
+.status {
+  opacity: 0.65;
+  font-size: 14px;
+}
+.error {
+  color: #fca5a5;
+  font-size: 14px;
+  max-width: 760px;
+}
