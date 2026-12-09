@@ -53,11 +53,15 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 - The manual OCP install method of procedure is now published in the product.
   *Getting Started → Guides & Runbooks → Deploy OCP by Hand (Manual Mode)*
   renders the versioned guide (`public/guides/ocp-manual-install.md`) in-app,
-  with a download link for offline use. The guide also documents how to run the
-  BMC-network reachability checks *inside* the project's virtual BMC pod
-  (`oc exec … deploy/bmc-<project>`), which was previously ambiguous,
-  clarifies that the boot-from-ISO path depends on a blank disk rather than on
-  the Redfish `Cd` override, and records that the install method is fixed at
+  with a download link for offline use. The guide now spells out which
+  reachability check belongs to whom: Redfish and ISO-server checks run on the
+  bastion (the only VM with a leg on the BMC network), while the BMC-fetches-ISO
+  check needs management-cluster access and is therefore an operator check —
+  project users get the same answer from the `InsertMedia` result (204 vs a CDI
+  502). It also records that nodes are RHCOS with no password, so a node shell
+  needs the `sshKey` you installed and is never the right place for that check.
+  Two earlier corrections stand: the boot-from-ISO path depends on a blank disk
+  rather than on the Redfish `Cd` override, and the install method is fixed at
   project creation — there is no UI control to convert an existing project.
 - Operators can now adopt one unassigned owner's existing work into their
   employer organization without deleting or redeploying projects. The new

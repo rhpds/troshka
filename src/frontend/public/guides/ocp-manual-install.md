@@ -735,28 +735,38 @@ mirror host used by the cluster nodes (`https://10.0.0.50:8443`), which is a
 different consumer.
 **(verified 2026-12-08)**
 
-### 10.3 What "run inside the BMC pod" actually means
+### 10.3 Who can run which check (and what "inside the BMC pod" means)
 
-The BMC pod is a **Troshka appliance**, not one of your nodes. It is the pod that
-serves Redfish on port 8000 for the project's virtual BMCs, and it has a leg on
-`192.168.100.0/24` only — no route to `10.0.0.0/24`.
+The reachability is directional, and only one direction is yours to test:
 
-Get a shell in it from the cluster that **hosts the project** (the Troshka
-management cluster, not the OCP cluster you are building):
+| Test | Who can run it | What it proves |
+| --- | --- | --- |
+| bastion -> `http://192.168.100.<n>:8000/redfish/v1/Systems` | **you, on the bastion** | the BMC endpoint you will drive in §11 is reachable from the only VM with a leg on the BMC network |
+| bastion -> `http://192.168.100.51:8089/agent.x86_64.iso` | you, on the bastion | your ISO server is listening and the file is there (it curls itself) |
+| BMC pod -> `http://192.168.100.51:8089/agent.x86_64.iso` | **Troshka operator only** | the BMC can actually fetch your ISO |
 
-```bash
-# one virtual BMC pod per project, labelled app=troshka-bmc
-oc get pods -n troshka-<project> -l app=troshka-bmc
+The bastion holds `192.168.100.51` on the project's BMC bridge, so it is the
+place you run every Redfish call in this guide. `InsertMedia` is the case where
+the *other* direction matters — the BMC fetches the ISO server-side — and that
+check lives in the virtual BMC pod on the Troshka **management** cluster
+(`oc exec -n troshka-<project> deploy/bmc-<project> -- curl ...`). **Project
+users have no access to that cluster**, so treat it as an operator check.
 
-oc exec -n troshka-<project> deploy/bmc-<project> -- \
-  curl -s -o /dev/null -w '%{http_code}\n' --max-time 6 \
-  http://192.168.100.51:8089/agent.x86_64.iso          # -> 200
-```
+You have an equivalent, and it is the authoritative one: run `InsertMedia`
+(§11.2). **204 means the BMC fetched the ISO; a CDI `expected status code 200,
+got 502` means it could not.** Same information, no operator access needed.
 
-Do **not** confuse this with the node console. `ssh -i ~/.ssh/id_ed25519
-core@10.0.0.10` logs you into a cluster node, which sits on the *other* network:
-a `curl` from there proves nothing about what the BMC can fetch, and
-`192.168.100.51` is not reachable from it at all.
+Two things this section is **not**:
+
+- **Not the node shell.** The nodes are RHCOS — there is no password and no
+  console login. `ssh core@10.0.0.10` works only with the key you put in
+  `sshKey` in `install-config.yaml` (the bastion's `~/.ssh/id_ed25519` if you
+  generated it in §5); if the key came from the template or from someone else,
+  you cannot log in. Use the Troshka **VNC console** (project -> VM -> Console)
+  when you need a node shell.
+- **Not a valid test from a node anyway.** Nodes sit on the cluster network
+  (`10.0.0.0/24`) and have no route to `192.168.100.0/24`; a `curl` from there
+  proves nothing about the BMC leg.
 
 ---
 
@@ -804,7 +814,9 @@ it.
 
 ### 11.2 Per-node sequence
 
-For each node, re-enumerate the system id first (never reuse a cached one):
+Run these **on the bastion** (it is the only VM with a leg on the BMC
+network, §10.3). For each node, re-enumerate the system id first (never reuse a
+cached one):
 
 ```bash
 BMC_IP=192.168.100.10
