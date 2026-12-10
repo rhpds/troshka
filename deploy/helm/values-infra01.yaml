@@ -1,6 +1,9 @@
 # Non-secret overrides for the infra01 deployment. Supply credentials separately.
 # Keep this capacity aligned with the existing PVC; Kubernetes cannot shrink it.
 s4:
+  # Pinned deliberately: ':latest' upstream was republished as an incompatible node-based
+  # image (no radosgw-admin), which broke the ensure-s3-user init container on 2026-12-10.
+  image: quay.io/rh-aiservices-bu/s4@sha256:25f29f0953e17627bc3f8fb04f6be51a00b10a2599d3c8ab3a2bdb76511ebc90
   storageSize: 4Ti
 
 # Record generic native birth provenance while quotas stay off (see
