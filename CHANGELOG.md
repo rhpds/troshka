@@ -14,6 +14,19 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
 ## December 2026 — Registry move and ocpvirt TPM boot fix
 
+- Production SSO logins failed again with `unauthorized_client` on
+  `/oauth/token`. An Argo self-heal sync re-rolled the oauth-proxy
+  `client-secret` and then failed to update `OAuthClient/troshka`
+  (`metadata.resourceVersion: Invalid value: 0x0`), so the mounted secret and
+  the OAuth client disagreed. The client secret is now rendered from
+  `auth.oauthClientSecret` and `auth.oauthCookieSecret`, which keeps the proxy
+  Secret and the OAuthClient identical on every render, and the OAuthClient
+  uses `Replace=true`, the only apply path OpenShift accepts for it. The
+  bootstrap allowlist permits those two identity values while still rejecting
+  every other credential in Application values. Prior attempts that did not
+  work (`lookup()`, `resource-policy: keep`, ignored Secret data, server-side
+  apply, consent-free service-account clients) are recorded in
+  `docs/dev/argocd-bootstrap.md`.
 - OpenShift agent installs no longer fail at the boot-from-ISO step when the
   operator holds a destructive change. The ops-pod boot override now waits on
   its own long timeout with bounded retries and fails only the affected BMC

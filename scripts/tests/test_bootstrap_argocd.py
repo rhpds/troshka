@@ -130,3 +130,14 @@ def test_selective_adoption_sync_excludes_migration_hooks_and_pruning(bootstrap)
     operation = bootstrap.sync_operation("v1", resources)
     assert operation["sync"]["prune"] is False
     assert operation["sync"]["resources"] == [{"group": "apps", "kind": "Deployment", "name": "troshka-backend", "namespace": "troshka-dev"}]
+
+
+def test_oauth_identity_secret_may_live_in_application_values(bootstrap):
+    values = {"auth": {"oauthClientSecret": "pinned-client-secret"}}  # pragma: allowlist secret
+    app = bootstrap.application("dev", "troshka-dev", "v1", values, [])
+    assert app["spec"]["source"]["helm"]["valuesObject"]["auth"]["oauthClientSecret"] == "pinned-client-secret"  # pragma: allowlist secret
+
+
+def test_other_credentials_are_still_rejected(bootstrap):
+    with pytest.raises(ValueError):
+        bootstrap.application("dev", "troshka-dev", "v1", {"secrets": {"jwtSecret": "x"}}, [])

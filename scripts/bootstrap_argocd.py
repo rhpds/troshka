@@ -25,6 +25,11 @@ SECRET_PATHS = (
     ("secrets",), ("postgres", "password"), ("auth", "basicAuth", "password"),
     ("auth", "oauth2Proxy", "clientSecret"), ("auth", "oauth2Proxy", "cookieSecret"),
 )
+# Exempt from SECRET_PATHS: the OpenShift OAuth client secret must be identical in
+# Secret/troshka-oauth-proxy and OAuthClient/troshka on every render. Argo CD
+# renders Helm with `helm template`, so lookup() cannot reuse the live Secret;
+# supplying the value here is what keeps the two objects from diverging.
+OAUTH_IDENTITY_PATHS = frozenset({("auth", "oauthClientSecret"), ("auth", "oauthCookieSecret")})
 
 
 def require(condition, message):
@@ -44,8 +49,10 @@ def oc(kc, *args, payload=None):
     return command(["oc", f"--kubeconfig={kc}", "--request-timeout=30s", *args], payload=payload)
 
 
-def no_credentials(values):
+def no_credentials(values, allow=OAUTH_IDENTITY_PATHS):
     for path in SECRET_PATHS:
+        if path in allow:
+            continue
         value = values
         for key in path:
             value = value.get(key, {}) if isinstance(value, dict) else {}

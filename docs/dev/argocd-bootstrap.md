@@ -41,6 +41,38 @@ The dev Application follows `main`. Backend and frontend images watch Quay's
 Argo write-back. Database, Redis, S4 and OAuth images retain their independent
 versions. The separately deployed Troshka operator is not managed by this chart.
 
+## OAuth identity under Argo
+
+`Secret/troshka-oauth-proxy` and `OAuthClient/troshka` hold the same client
+secret. If a sync writes one without the other, `/oauth/token` returns
+`unauthorized_client` and every login fails on `/oauth/callback` with a 500.
+This has recurred; do not re-try the approaches below.
+
+| Approach | Result |
+| --- | --- |
+| `lookup()` to reuse the live secret | Works for `helm install`; inert under Argo, which renders with `helm template` and always gets an empty result |
+| `helm.sh/resource-policy: keep` | Prevents deletion only; it does not prevent updates |
+| `ignoreDifferences` on Secret `/data`, `/stringData` with `RespectIgnoreDifferences=true` | Not sufficient: a sync has taken ownership of `stringData` and written new data anyway |
+| `ServerSideApply=true` on the OAuthClient | Rejected: `metadata.managedFields must be nil` |
+| Plain apply/patch of the OAuthClient | Rejected: `metadata.resourceVersion: Invalid value: 0x0` |
+| `Skip` on the OAuthClient | Hides drift instead of preventing it |
+| Service-account client (`--openshift-service-account` as the client) | Adds the OAuth consent screen, which this deployment intentionally skips |
+
+The supported arrangement is deliberate and must be changed as a unit:
+
+- `auth.oauthClientSecret` and `auth.oauthCookieSecret` render one deterministic
+  value into both objects. Set them in the Application values so Argo cannot
+  re-roll a secret it cannot look up. Leaving them empty is for local installs.
+- `OAuthClient/troshka` carries
+  `argocd.argoproj.io/sync-options: Replace=true,RespectIgnoreDifferences=true`.
+  Replace is the only write path OpenShift accepts for this cluster-scoped
+  resource, and it is safe only because the rendered secret is deterministic.
+- `grantMethod: auto` with a static client keeps the consent screen skipped.
+
+After changing any of this, sync and confirm the two secrets still match, for
+example by comparing `OAuthClient/troshka.secret` with
+`Secret/troshka-oauth-proxy`'s `client-secret`; a mismatch is the failure above.
+
 ## Existing installation handoff
 
 Adoption uses selective sync, excludes migration/initialization hooks, disables
