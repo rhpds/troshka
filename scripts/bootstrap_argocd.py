@@ -99,7 +99,7 @@ def application(name, namespace, revision, values, adopted, *, argo_namespace="o
               "jsonPointers": ["/data", "/stringData"]}
              for secret in ("troshka-secrets", "troshka-oauth-proxy", "troshka-oauth2-proxy", "troshka-basic-auth")]
     rules += [{"group": "oauth.openshift.io", "kind": "OAuthClient", "name": "troshka", "jsonPointers": ["/secret"]},
-              {"group": "", "kind": "Namespace", "name": namespace, "jsonPointers": ["/spec/finalizers"]}]
+              {"group": "", "kind": "Namespace", "name": namespace, "jsonPointers": ["/spec"]}]
     for resource in adopted:
         kind = resource["kind"]
         pointers = []

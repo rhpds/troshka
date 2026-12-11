@@ -14,6 +14,12 @@ commits are preserved in the [historical index](docs/dev/changelog-history.md).
 
 ## December 2026 — Registry move and ocpvirt TPM boot fix
 
+- Release verification now fails when `OAuthClient/troshka.secret` differs from
+  `Secret/troshka-oauth-proxy`, so a bad sync is caught by the pipeline instead
+  of the login page. The infra01 override pins the oauth-proxy image by digest,
+  and the Argo Namespace rule ignores `/spec` (Kubernetes adds its own
+  finalizer), which stops the Namespace showing `OutOfSync` and re-triggering
+  self-heal.
 - Production SSO logins failed again with `unauthorized_client` on
   `/oauth/token`. An Argo self-heal sync re-rolled the oauth-proxy
   `client-secret` and then failed to update `OAuthClient/troshka`

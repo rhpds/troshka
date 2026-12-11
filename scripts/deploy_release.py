@@ -1,6 +1,7 @@
 """Release promotion and rollout verification used by deploy-full.sh."""
 
 import argparse
+import base64
 import fnmatch
 import json
 import re
@@ -937,7 +938,34 @@ def application(kc, expected, namespace="troshka", image_tag="production", roles
     if health != "200":
         raise RuntimeError("Backend health check failed")
     ensure_argo_ready(kc, namespace)
+    verify_oauth_identity(kc, namespace)
     print("Runtime schema matches; backend health HTTP 200", flush=True)
+
+
+def verify_oauth_identity(kc, namespace="troshka"):
+    """The oauth-proxy Secret and OAuthClient must carry the same client secret.
+
+    A sync that writes one without the other makes /oauth/token return
+    unauthorized_client, which users see as an SSO 500 on /oauth/callback.
+    """
+    secret = oc(
+        kc, "get", "secret", "troshka-oauth-proxy", "-n", namespace,
+        "--ignore-not-found", "-o", "json",
+    )
+    client = oc(kc, "get", "oauthclient", "troshka", "--ignore-not-found", "-o", "json")
+    if not secret or not client:
+        print(f"{namespace}: OAuth identity absent; SSO secret check skipped", flush=True)
+        return
+    mounted = base64.b64decode(
+        json.loads(secret).get("data", {}).get("client-secret", "")
+    ).decode()
+    registered = json.loads(client).get("secret", "")
+    if not mounted or mounted != registered:
+        raise RuntimeError(
+            "OAuth client secret differs from Secret/troshka-oauth-proxy; "
+            "logins will fail with unauthorized_client on /oauth/token"
+        )
+    print(f"{namespace}: OAuth proxy secret matches OAuthClient", flush=True)
 
 
 def argo_application(kc, name):

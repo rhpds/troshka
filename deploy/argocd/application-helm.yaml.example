@@ -32,7 +32,7 @@ spec:
       name: troshka
       jsonPointers:
         # Kubernetes retains this field even when the chart omits it.
-        - /spec/finalizers
+        - /spec
     # Helm lookup is empty under Argo CD, so each sync would otherwise
     # re-roll randAlphaNum into stringData and break OAuth login while
     # OAuthClient.secret stays ignored. Ignore both encodings of Secret data.

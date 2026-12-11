@@ -1,5 +1,6 @@
 """Deployment checks must reject partial and mixed-image rollouts."""
 
+import base64
 import importlib.util
 import json
 import os
@@ -1334,3 +1335,29 @@ def test_idle_blocks_on_queued_work(release, monkeypatch):
 
     with pytest.raises(RuntimeError, match="Jobs are active"):
         release.idle("kc")
+
+
+def test_oauth_identity_mismatch_fails_verification(release, monkeypatch):
+    def fake_oc(kubeconfig, *args, **kwargs):
+        if args[1] == "secret":
+            return json.dumps({"data": {"client-secret": base64.b64encode(b"proxy-secret").decode()}})  # pragma: allowlist secret
+        return json.dumps({"secret": "registered-secret"})  # pragma: allowlist secret
+
+    monkeypatch.setattr(release, "oc", fake_oc)
+    with pytest.raises(RuntimeError, match="unauthorized_client"):
+        release.verify_oauth_identity("kc")
+
+
+def test_oauth_identity_match_passes_verification(release, monkeypatch):
+    def fake_oc(kubeconfig, *args, **kwargs):
+        if args[1] == "secret":
+            return json.dumps({"data": {"client-secret": base64.b64encode(b"same-secret").decode()}})  # pragma: allowlist secret
+        return json.dumps({"secret": "same-secret"})  # pragma: allowlist secret
+
+    monkeypatch.setattr(release, "oc", fake_oc)
+    release.verify_oauth_identity("kc")
+
+
+def test_oauth_identity_absent_is_not_an_error(release, monkeypatch):
+    monkeypatch.setattr(release, "oc", lambda kubeconfig, *args, **kwargs: "")
+    release.verify_oauth_identity("kc")
