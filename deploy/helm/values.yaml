@@ -90,6 +90,14 @@ ingress:
 
 auth:
   oauthEnabled: false
+  # OpenShift ose-oauth-proxy identity (oauth.yaml). The proxy Secret and
+  # OAuthClient must carry the same client secret; a desync returns
+  # `unauthorized_client` on /oauth/token and an SSO 500 on /oauth/callback.
+  # Argo CD renders with `helm template`, where lookup() is inert, so set these
+  # to render one deterministic value into both objects. Leave empty for a
+  # local `helm install`, where lookup() reuses the live Secret.
+  oauthClientSecret: ""
+  oauthCookieSecret: ""
   # First-install bootstrap only. All later access and role changes use the DB.
   initialAdmin: ""
   # Edge basic auth (nginx Ingress). Used on public EKS quickstarts so the UI
